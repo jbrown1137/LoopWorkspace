@@ -1,0 +1,801 @@
+diff --git a/LibreLoop/LibreLoop.xcodeproj/project.pbxproj b/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
+index 98188e6..e967184 100644
+--- a/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
++++ b/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
+@@ -17,6 +17,7 @@
+ 		3C1A012DB4C03B3D5E7FC8E1 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2509954985674E6150F6C160 /* LoopKit.framework */; };
+ 		480A61199A45DDB3E720142F /* LibreLoopFileLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E8AE34FEA36566EC00522CD /* LibreLoopFileLogger.swift */; };
+ 		494A4A08D88044AB93F3E304 /* LibreLoopCGMManagerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */; };
++		36A6336F0DD64A8EAEF5AB42 /* LibreLoopCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5EA72278E08491B81CE441F /* LibreLoopCleaner.swift */; };
+ 		EAB4F9E6717744D7AA8C6F88 /* LibreLoopMinuteMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */; };
+ 		4FB7B50EA51A5EAADEAD28A4 /* LibreLoopCGMManager+Observers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */; };
+ 		5FD2DEE062A70E7BC5ABAB10 /* LibreLoopSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DC2CFAC1896058703D91850 /* LibreLoopSettingsView.swift */; };
+@@ -45,6 +46,7 @@
+ 		A1B2C3D4E5F6A7B8C9D0E102 /* LibreLoopRuntimeTables.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6A7B8C9D0E101 /* LibreLoopRuntimeTables.swift */; };
+ 		5A1B3C5D7E9F0A2B4C6D8E02 /* LibreLoopSimulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B3C5D7E9F0A2B4C6D8E01 /* LibreLoopSimulator.swift */; };
+ 		B04E3C5ED32E80EEC213D178 /* LibreLoopPairingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 693CAA1DD7F8B8662B3ED42B /* LibreLoopPairingService.swift */; };
++		9E238B2FFCCB4A98B12190B2 /* LibreLoopCleanerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCE2B0F68B56420FB05F3B1B /* LibreLoopCleanerTests.swift */; };
+ 		DA0926F3D7094549A70C0764 /* LibreLoopMinuteMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */; };
+ 		B793A348DB4300FC386AF780 /* LibreLoopCGMManagerStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */; };
+ 		B87069E2100DD9DD3B3B897D /* LibreLoopPairingProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659E4212E046544D5827E2D1 /* LibreLoopPairingProgressView.swift */; };
+@@ -134,11 +136,13 @@
+ 		693CAA1DD7F8B8662B3ED42B /* LibreLoopPairingService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopPairingService.swift; sourceTree = "<group>"; };
+ 		6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "LibreLoopCGMManager+Observers.swift"; sourceTree = "<group>"; };
+ 		C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopMinuteMirror.swift; sourceTree = "<group>"; };
++		C5EA72278E08491B81CE441F /* LibreLoopCleaner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCleaner.swift; sourceTree = "<group>"; };
+ 		6D0763A875B13A9543390BC5 /* LibreLoopSensorLifecycle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopSensorLifecycle.swift; sourceTree = "<group>"; };
+ 		AAEC520175B13A9543390BC5 /* LibreLoopExpiryAlerts.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopExpiryAlerts.swift; sourceTree = "<group>"; };
+ 		89D578B09FC33C4D5080785A /* LibreLoopApplyHelpPagerView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopApplyHelpPagerView.swift; sourceTree = "<group>"; };
+ 		8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCGMManagerStateTests.swift; sourceTree = "<group>"; };
+ 		8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopMinuteMirrorTests.swift; sourceTree = "<group>"; };
++		FCE2B0F68B56420FB05F3B1B /* LibreLoopCleanerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCleanerTests.swift; sourceTree = "<group>"; };
+ 		8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCGMManagerState.swift; sourceTree = "<group>"; };
+ 		A1B2C3D4E5F6A7B8C9D0E103 /* LibreLoopRuntimeTablesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopRuntimeTablesView.swift; sourceTree = "<group>"; };
+ 		92A9E11E7F5AC7116C0961CC /* LibreLoopApplySensorView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopApplySensorView.swift; sourceTree = "<group>"; };
+@@ -320,6 +324,7 @@
+ 			children = (
+ 				8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */,
+ 				8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */,
++				FCE2B0F68B56420FB05F3B1B /* LibreLoopCleanerTests.swift */,
+ 			);
+ 			name = LibreLoopTests;
+ 			path = LibreLoopTests;
+@@ -340,6 +345,7 @@
+ 			children = (
+ 				6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */,
+ 				C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */,
++				C5EA72278E08491B81CE441F /* LibreLoopCleaner.swift */,
+ 				EC72E7DAB11D3AC7CA1A10BB /* LibreLoopCGMManager.swift */,
+ 				8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */,
+ 			);
+@@ -608,6 +614,7 @@
+ 				480A61199A45DDB3E720142F /* LibreLoopFileLogger.swift in Sources */,
+ 				4FB7B50EA51A5EAADEAD28A4 /* LibreLoopCGMManager+Observers.swift in Sources */,
+ 				EAB4F9E6717744D7AA8C6F88 /* LibreLoopMinuteMirror.swift in Sources */,
++				36A6336F0DD64A8EAEF5AB42 /* LibreLoopCleaner.swift in Sources */,
+ 				D6871631EBD1E5B6B4982BC8 /* LibreLoopCGMManager.swift in Sources */,
+ 				494A4A08D88044AB93F3E304 /* LibreLoopCGMManagerState.swift in Sources */,
+ 				CA573D22716D6ABB91DDD809 /* LibreLoopCGMManager+Pairing.swift in Sources */,
+@@ -649,6 +656,7 @@
+ 			files = (
+ 				B793A348DB4300FC386AF780 /* LibreLoopCGMManagerStateTests.swift in Sources */,
+ 				DA0926F3D7094549A70C0764 /* LibreLoopMinuteMirrorTests.swift in Sources */,
++				9E238B2FFCCB4A98B12190B2 /* LibreLoopCleanerTests.swift in Sources */,
+ 			);
+ 			runOnlyForDeploymentPostprocessing = 0;
+ 		};
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+index 82a7282..b19734a 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+@@ -434,13 +434,67 @@ public final class LibreLoopCGMManager: CGMManager {
+     /// reads it on the main thread, and a lazy property is not thread-safe (review 2026-11-29). Creating it does no I/O.
+     public let minuteMirror = LibreLoopMinuteMirror(log: { llog($0) })
+ 
++    // fenix-08 cleaner state (only touched under `cleanerLock`; see cleanReading).
++    private let cleanerLock = NSLock()
++    private var cleaner = LibreLoopCleaner()
++    private var cleanOutputs: [UInt16: LibreLoopCleaner.Output] = [:]
++    private var cleanerSerial: String?
++
+     func mirrorReading(_ sample: LibreLoopGlucoseSample) {
+         guard state.minuteMirrorEnabled else { return }
+         // A reading the sensor flagged as faulty is kept off Loop; keep it off Nightscout too, where alarms and
+         // followers would treat it as real glucose (review 2026-11-29).
+         guard !sample.hasBlockingIssue else { return }
+-        minuteMirror.enqueue(.init(sample: sample, serial: state.sensorSerial ?? "unknown"),
+-                             enabled: true, baseURL: state.minuteMirrorURL)
++        var record = LibreLoopMinuteMirror.Record(sample: sample, serial: state.sensorSerial ?? "unknown")
++        if sample.source == .realtime, let c = cleanOutput(forLifeCount: sample.lifeCount) {
++            record.clean = c.value
++            record.cleanReason = c.reason.rawValue
++            record.cleanSlope = c.slope
++            record.cleanSentToLoop = state.sendCleanedReadings
++        }
++        if record.forwardedToLoop {
++            // Loop uploads this reading itself (sgv). Keep the raw + cleaned pair for the hub under its own type so
++            // it can never replace Loop's entry (Nightscout matches entries on time + type).
++            guard record.clean != nil else { return }
++            record.type = LibreLoopMinuteMirror.cleanRecordType
++            // No sgv/direction on these: Nightscout and followers must never draw or alarm on them (raw is in mgdl).
++            record.sgv = nil
++            record.direction = nil
++        }
++        minuteMirror.enqueue(record, enabled: true, baseURL: state.minuteMirrorURL)
++    }
++
++    // MARK: - Fenix reading cleaner (fenix-08, 2026-11-29; docs/CGM_CLEANING.md)
++
++    /// Runs on every realtime reading that is not a sensor fault, before the forward throttle. Thread-safe: readings
++    /// arrive from the sensor monitor's Task, the settings screen never touches the cleaner.
++    func cleanReading(_ sample: LibreLoopGlucoseSample) -> LibreLoopCleaner.Output {
++        cleanerLock.lock(); defer { cleanerLock.unlock() }
++        let serial = state.sensorSerial
++        if serial != cleanerSerial {
++            // new sensor: start the line from scratch (review 2026-11-29)
++            cleaner = LibreLoopCleaner(); cleanOutputs.removeAll(); cleanerSerial = serial
++        }
++        let out = cleaner.clean(raw: sample.valueMgDL, at: sample.date)
++        cleanOutputs[sample.lifeCount] = out
++        if cleanOutputs.count > 40 {
++            let newest = Int(sample.lifeCount)
++            cleanOutputs = cleanOutputs.filter { newest - Int($0.key) < 30 && Int($0.key) <= newest }
++        }
++        return out
++    }
++
++    func cleanOutput(forLifeCount lifeCount: UInt16) -> LibreLoopCleaner.Output? {
++        cleanerLock.lock(); defer { cleanerLock.unlock() }
++        return cleanOutputs[lifeCount]
++    }
++
++    /// Settings: send Loop the cleaned value instead of the raw one (default OFF). Takes effect from the next forward.
++    public func setSendCleanedReadings(_ enabled: Bool) {
++        var updated = state
++        updated.sendCleanedReadings = enabled
++        setState(updated)
++        llog("send cleaned readings to Loop: \(enabled ? "ON" : "OFF")")
+     }
+ 
+     /// Settings: on/off and the Nightscout base URL (e.g. https://host:8443). The API secret is set separately with
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+index 9923e72..9658da3 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+@@ -61,6 +61,10 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+     /// data only, never affects what Loop gets). Default OFF; missing in rawState = off. The API secret lives in the Keychain, not here.
+     public var minuteMirrorEnabled: Bool = false
+     public var minuteMirrorURL: String?
++    /// Fenix fenix-08 (2026-11-29): send Loop the cleaned value (LibreLoopCleaner, docs/CGM_CLEANING.md) instead of
++    /// the raw one. The cleaner always runs and its result is recorded; this only decides what Loop gets.
++    /// Default OFF; missing in rawState = off.
++    public var sendCleanedReadings: Bool = false
+ 
+     public var checkBGDosingPolicy: LibreLoopCheckBGDosingPolicy {
+         LibreLoopCheckBGDosingPolicy(doseFromCheckBGReadings: doseFromCheckBGReadings)
+@@ -156,6 +160,7 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         self.doseFromCheckBGReadings = rawValue["doseFromCheckBGReadings"] as? Bool ?? false
+         self.minuteMirrorEnabled = rawValue["minuteMirrorEnabled"] as? Bool ?? false
+         self.minuteMirrorURL = rawValue["minuteMirrorURL"] as? String
++        self.sendCleanedReadings = rawValue["fenixSendCleanedReadings"] as? Bool ?? false
+         self.wearDurationMinutes = rawValue["wearDurationMinutes"] as? Int
+         self.warmupDurationMinutes = rawValue["warmupDurationMinutes"] as? Int
+         self.generation = (rawValue["generation"] as? Int).map { UInt16(clamping: $0) }
+@@ -197,6 +202,9 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+             raw["minuteMirrorEnabled"] = true
+         }
+         raw["minuteMirrorURL"] = minuteMirrorURL
++        if sendCleanedReadings {
++            raw["fenixSendCleanedReadings"] = true
++        }
+         raw["wearDurationMinutes"] = wearDurationMinutes
+         raw["warmupDurationMinutes"] = warmupDurationMinutes
+         raw["generation"] = generation.map { Int($0) }
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+new file mode 100644
+index 0000000..047b36b
+--- /dev/null
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+@@ -0,0 +1,257 @@
++//
++//  LibreLoopCleaner.swift
++//  LibreLoop
++//
++//  Fenix (Jeff Brown) 2026-11-29, fenix-08. Design: loopkit-lab docs/CGM_CLEANING.md (read it before changing this).
++//
++//  Every realtime reading (about one a minute) goes through here before the forward throttle. The cleaner checks it
++//  against the line through the last 15 minutes and against how fast a body can move, and returns the value Loop
++//  should get. It is causal: only past and current readings are used, and nothing already produced is ever changed.
++//
++//  - Inside the body limits the reading passes untouched (no smoothing lag on normal data).
++//  - A single reading out of the limits that comes straight back is a blip: the line's value is used instead.
++//  - A down step faster than a body can move that stays at the new level (compression) opens a hold: the value
++//    keeps the raw shape shifted back by the step, so a slow real drift during the hold still shows.
++//  - The matching up step releases the hold; anything left over walks out at the body rate (no jump).
++//  - An up step with nothing open is a real rise and is followed at the rise limit until caught up.
++//  - Safety: a hold never hides a real low (raw < 70 for 15 min or < 55 for 5 min ends it; 3 h backstop), a data gap
++//    resets everything, and with too little history the raw value passes (stock behaviour, never more insulin).
++//
++//  Pure value type with no I/O; the CGM manager owns one behind a lock.
++//
++
++import Foundation
++
++public struct LibreLoopCleaner {
++
++    public struct Config: Equatable {
++        public var riseMax = 4.0                     // mg/dL per minute a body can rise
++        public var fallMax = 5.0                     // mg/dL per minute a body can fall (11-28 crash ran ~4-5)
++        public var slack = 3.0                       // sensor noise allowed on top, mg/dL
++        public var lineWindow: TimeInterval = 15 * 60
++        public var minLinePoints = 6
++        public var confirmReadings = 3               // the drop plus 2 more readings at the new level = a step
++        public var lowRaw = 70.0, lowMinutes = 15.0  // a hold ends if raw stays below these
++        public var veryLowRaw = 55.0, veryLowMinutes = 5.0
++        public var lowClearRaw = 75.0                // a low clock only restarts once raw is back to this (hysteresis)
++        public var veryLowClearRaw = 60.0
++        public var holdMax: TimeInterval = 3 * 3600
++        public var gapReset: TimeInterval = 10 * 60
++        public var keep: TimeInterval = 60 * 60
++        public init() {}
++    }
++
++    public enum Reason: String, Codable {
++        case pass, noHistory, gapReset, blip, stepPending, holdOpened, hold, released, rising, catchingUp, fastFall, safetyLow, backstop
++    }
++
++    public struct Output: Equatable {
++        public var value: Double
++        public var reason: Reason
++        /// Value minus raw (0 when the reading passed).
++        public var offset: Double
++        /// Slope of the line, mg/dL per minute (nil without enough history).
++        public var slope: Double?
++    }
++
++    public let config: Config
++    public init(config: Config = Config()) { self.config = config }
++
++    // MARK: state
++
++    private struct Point { let date: Date; let raw: Double; let clean: Double }
++    private var points: [Point] = []
++    private var holdOffset: Double?                  // clean = raw + holdOffset while a hold is open
++    private var holdStart: Date?
++    private var walkTarget = false                   // after a release / safety end: walk the value back to raw
++    private var pending: (date: Date, raw: Double, step: Double, count: Int)?
++    private var lowSince: Date?
++    private var fastFalling = false                  // in a real fall faster than the limit: follow raw
++    private var veryLowSince: Date?
++
++    public var isHolding: Bool { holdOffset != nil }
++
++    // MARK: cleaning
++
++    public mutating func clean(raw: Double, at date: Date) -> Output {
++        defer { trim(before: date.addingTimeInterval(-config.keep)) }
++        guard raw.isFinite else { return Output(value: raw, reason: .pass, offset: 0, slope: nil) }
++        guard let last = points.last, date > last.date else {
++            // first reading, or out of order / duplicate: pass and (re)start from here
++            if points.last.map({ date <= $0.date }) ?? false { return Output(value: raw, reason: .pass, offset: 0, slope: nil) }
++            return emit(raw: raw, value: raw, at: date, reason: .noHistory, slope: nil)
++        }
++        if date.timeIntervalSince(last.date) > config.gapReset {
++            reset()
++            return emit(raw: raw, value: raw, at: date, reason: .gapReset, slope: nil)
++        }
++        let minutes = max(date.timeIntervalSince(last.date) / 60, 0.25)
++        let slope = lineSlope(endingAt: date)
++        trackLows(raw: raw, at: date)
++
++        // Safety first: a hold never hides a real low, and never runs forever.
++        if holdOffset != nil {
++            if lowEnded(at: date) { return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .safetyLow) }
++            if let s = holdStart, date.timeIntervalSince(s) > config.holdMax {
++                return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .backstop)
++            }
++        }
++
++        // A compression that recovers gradually: never hold the value above where it already is. As raw climbs back,
++        // the offset shrinks to the gap, and the hold ends when raw is back (review 2026-11-29).
++        if let off = holdOffset {
++            let gap = max(0, last.clean - raw)
++            if gap < off {
++                if gap < 0.5 {
++                    holdOffset = nil; holdStart = nil; pending = nil
++                    return emit(raw: raw, value: raw, at: date, reason: .released, slope: slope)
++                }
++                holdOffset = gap
++            }
++        }
++        let effective = raw + (holdOffset ?? 0)
++        let move = effective - last.clean
++        let upLimit = config.riseMax * minutes + config.slack
++        let downLimit = config.fallMax * minutes + config.slack
++        let predicted = slope.map { last.clean + $0 * minutes } ?? last.clean
++
++        // While a hold is open, an up step in the raw (uncompression) releases it.
++        if let off = holdOffset, raw - last.raw > upLimit {
++            let jump = raw - last.raw - config.riseMax * minutes
++            let left = max(0, off - jump)
++            holdOffset = nil; holdStart = nil; pending = nil
++            walkTarget = left > 0.5
++            let value = walkTarget ? clampToward(raw, from: last.clean, minutes: minutes) : raw
++            return emit(raw: raw, value: value, at: date, reason: .released, slope: slope)
++        }
++
++        // Walking back to raw after a release or a safety end: move at the body rate until caught up.
++        if walkTarget && holdOffset == nil {
++            if raw < config.veryLowRaw || lowEnded(at: date) {
++                walkTarget = false
++                return emit(raw: raw, value: raw, at: date, reason: .safetyLow, slope: slope)
++            }
++            let value = clampToward(raw, from: last.clean, minutes: minutes)
++            if abs(value - raw) < 0.5 { walkTarget = false; return emit(raw: raw, value: raw, at: date, reason: .pass, slope: slope) }
++            return emit(raw: raw, value: value, at: date, reason: .catchingUp, slope: slope)
++        }
++
++        let inLimits = move <= upLimit && move >= -downLimit
++        if inLimits {
++            pending = nil
++            fastFalling = false
++            return emit(raw: raw, value: effective, at: date, reason: holdOffset == nil ? .pass : .hold, slope: slope)
++        }
++
++        // Out of the body limits.
++        guard slope != nil else {
++            // not enough history to know where the line is: pass (stock)
++            return emit(raw: raw, value: effective, at: date, reason: .noHistory, slope: nil)
++        }
++        if move > 0 {
++            // a rise faster than the limit: a real rise (rebound, meal) or an up blip. Follow at the rise limit; a blip
++            // that comes straight back never got far. (During a hold the release above handles the real up step.)
++            let value = min(effective, last.clean + config.riseMax * minutes)
++            pending = nil
++            return emit(raw: raw, value: value, at: date, reason: holdOffset == nil ? .rising : .hold, slope: slope)
++        }
++        // A drop faster than a body can fall (or any out-of-limit move during a hold).
++        if fastFalling && holdOffset == nil {
++            return emit(raw: raw, value: raw, at: date, reason: .fastFall, slope: slope)
++        }
++        if let p = pending, p.step < 0, raw < p.raw - downLimit {
++            // It kept dropping fast after the first drop: not a compression (that drops then sits flat). Never mask a
++            // real fall: follow the raw value now.
++            pending = nil
++            fastFalling = true
++            if holdOffset == nil { return emit(raw: raw, value: raw, at: date, reason: .fastFall, slope: slope) }
++            return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .fastFall)
++        }
++        if let p = pending, p.step < 0, abs(raw - p.raw) <= downLimit {
++            let count = p.count + 1
++            if count >= config.confirmReadings {
++                // It stayed at the new level: a step (compression). Hold the line where it was before the step.
++                // `predicted` follows the cleaned line, which already includes any open offset: add only the new step
++                // (review 2026-11-29: `predicted - raw` counted an open offset twice on a second step).
++                let off = predicted - effective
++                holdOffset = (holdOffset ?? 0) + max(0, off)
++                holdStart = holdStart ?? p.date
++                pending = nil
++                return emit(raw: raw, value: raw + holdOffset!, at: date, reason: .holdOpened, slope: slope)
++            }
++            pending = (p.date, p.raw, p.step, count)
++            return emit(raw: raw, value: predicted, at: date, reason: .stepPending, slope: slope)
++        }
++        // First reading of a possible step or blip: use the line for now.
++        pending = (date, raw, move, 1)
++        return emit(raw: raw, value: predicted, at: date, reason: .blip, slope: slope)
++    }
++
++    // MARK: helpers
++
++    /// Ends a hold. A real low or a real fast fall goes to Loop at once (never walked down slowly); the backstop
++    /// walks the value back to raw at the body rate.
++    private mutating func endHold(raw: Double, at date: Date, last: Point, minutes: Double, slope: Double?, reason: Reason) -> Output {
++        holdOffset = nil; holdStart = nil; pending = nil
++        if reason == .safetyLow || reason == .fastFall {
++            walkTarget = false
++            return emit(raw: raw, value: raw, at: date, reason: reason, slope: slope)
++        }
++        walkTarget = true
++        let value = clampToward(raw, from: last.clean, minutes: minutes)
++        if abs(value - raw) < 0.5 { walkTarget = false }
++        return emit(raw: raw, value: value, at: date, reason: reason, slope: slope)
++    }
++
++    private func clampToward(_ target: Double, from current: Double, minutes: Double) -> Double {
++        if target < current { return max(target, current - config.fallMax * minutes) }
++        return min(target, current + config.riseMax * minutes)
++    }
++
++    private mutating func trackLows(raw: Double, at date: Date) {
++        // Start the clock below the threshold; only clear it once raw is clearly back up, so a real low hovering
++        // around 70 cannot keep restarting it (review 2026-11-29).
++        if raw < config.lowRaw { lowSince = lowSince ?? date } else if raw >= config.lowClearRaw { lowSince = nil }
++        if raw < config.veryLowRaw { veryLowSince = veryLowSince ?? date } else if raw >= config.veryLowClearRaw { veryLowSince = nil }
++    }
++
++    private func lowEnded(at date: Date) -> Bool {
++        if let s = lowSince, date.timeIntervalSince(s) >= config.lowMinutes * 60 { return true }
++        if let s = veryLowSince, date.timeIntervalSince(s) >= config.veryLowMinutes * 60 { return true }
++        return false
++    }
++
++    /// Theil–Sen slope (median of pairwise slopes) through the cleaned values of the last `lineWindow`, per minute.
++    /// Robust to a single bad point; nil with fewer than `minLinePoints` readings.
++    private func lineSlope(endingAt date: Date) -> Double? {
++        let w = points.filter { date.timeIntervalSince($0.date) <= config.lineWindow }
++        guard w.count >= config.minLinePoints else { return nil }
++        var slopes: [Double] = []
++        slopes.reserveCapacity(w.count * (w.count - 1) / 2)
++        for i in 0..<w.count {
++            for j in (i + 1)..<w.count {
++                let dt = w[j].date.timeIntervalSince(w[i].date) / 60
++                if dt > 0.25 { slopes.append((w[j].clean - w[i].clean) / dt) }
++            }
++        }
++        guard !slopes.isEmpty else { return nil }
++        slopes.sort()
++        let n = slopes.count
++        return n % 2 == 1 ? slopes[n / 2] : (slopes[n / 2 - 1] + slopes[n / 2]) / 2
++    }
++
++    private mutating func emit(raw: Double, value: Double, at date: Date, reason: Reason, slope: Double?) -> Output {
++        let v = value.isFinite ? value : raw
++        points.append(Point(date: date, raw: raw, clean: v))
++        return Output(value: v, reason: reason, offset: v - raw, slope: slope)
++    }
++
++    private mutating func trim(before cutoff: Date) {
++        if let i = points.firstIndex(where: { $0.date >= cutoff }), i > 0 { points.removeFirst(i) }
++    }
++
++    private mutating func reset() {
++        points.removeAll(); holdOffset = nil; holdStart = nil; pending = nil; walkTarget = false; fastFalling = false
++        lowSince = nil; veryLowSince = nil
++    }
++}
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+index f5b6449..64fca6e 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+@@ -29,8 +29,8 @@ public final class LibreLoopMinuteMirror {
+         public var device: String = "LibreLoop-minute"
+         public var date: Int64            // ms since 1970 (Nightscout convention)
+         public var dateString: String     // ISO 8601
+-        public var sgv: Int               // Nightscout glucose field (whole mg/dL)
+-        public var direction: String      // Nightscout trend arrow name
++        public var sgv: Int?              // Nightscout glucose field (whole mg/dL); nil on fenixclean records
++        public var direction: String?     // Nightscout trend arrow name; nil on fenixclean records
+         public var mgdl: Double           // unrounded value
+         public var lifeCount: Int
+         public var serial: String
+@@ -43,6 +43,11 @@ public final class LibreLoopMinuteMirror {
+         public var skip: String?
+         public var condition: String?     // belowRange | aboveRange
+         public var temperatureRaw: Int
++        // fenix-08: what the cleaner made of this reading (nil for backfill and faults)
++        public var clean: Double?
++        public var cleanReason: String?
++        public var cleanSlope: Double?
++        public var cleanSentToLoop: Bool?
+ 
+         public init(sample: LibreLoopGlucoseSample, serial: String) {
+             date = Int64((sample.date.timeIntervalSince1970 * 1000).rounded())
+@@ -80,7 +85,7 @@ public final class LibreLoopMinuteMirror {
+ 
+         /// Same reading from the same sensor = same record (a realtime reading and its forwarding outcome, or a
+         /// re-sent backfill page, must not be queued twice).
+-        var key: String { "\(serial)-\(lifeCount)-\(source)" }
++        var key: String { "\(serial)-\(lifeCount)-\(source)-\(type)" }
+ 
+         static let iso: ISO8601DateFormatter = {
+             let f = ISO8601DateFormatter()
+@@ -104,6 +109,8 @@ public final class LibreLoopMinuteMirror {
+     static let minSendInterval: TimeInterval = 4 * 60
+     static let maxBackoff: TimeInterval = 15 * 60
+     static let keychainService = "com.fenix.libreloop.minutemirror"
++    /// Entry type for the raw + cleaned pair of readings Loop received (Loop's own upload stays the sgv entry).
++    public static let cleanRecordType = "fenixclean"
+     static let keychainAccount = "nightscout-api-secret-sha1"
+ 
+     // MARK: state (only touched on `queue`)
+@@ -157,8 +164,9 @@ public final class LibreLoopMinuteMirror {
+     /// while the user finishes setup). Safe to call from any thread.
+     public func enqueue(_ record: Record, enabled: Bool, baseURL: String?) {
+         guard enabled else { return }
+-        // Loop uploads the readings it received itself; sending them again would duplicate (or overwrite) its entry.
+-        guard !record.forwardedToLoop else { return }
++        // Loop uploads the readings it received itself; sending them again as sgv would duplicate (or overwrite) its
++        // entry. The fenix-08 raw + cleaned pair for those goes under its own type.
++        guard !record.forwardedToLoop || record.type == Self.cleanRecordType else { return }
+         queue.async {
+             self.loadIfNeeded()
+             if self.pendingKeys.contains(record.key) {
+diff --git a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+index b5ce63a..6c9dbc7 100644
+--- a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
++++ b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+@@ -627,6 +627,11 @@ extension LibreLoopCGMManager {
+             return
+         }
+ 
++        // Fenix fenix-08: every reading goes through the cleaner (docs/CGM_CLEANING.md) before the throttle, so the
++        // line is built from all ~1/min readings, not just the ones Loop gets. Recorded always; sent to Loop only
++        // with "Send cleaned readings" on.
++        let cleaned = cleanReading(sample)
++
+         // Fenix: stock is `!sample.isActionable`. With "Dose from check-BG
+         // readings" on, a reading whose ONLY issue is the not-actionable bit is
+         // forwarded as a dosing reading; with it off this is exactly stock.
+@@ -664,7 +669,8 @@ extension LibreLoopCGMManager {
+ 
+         let newSample = NewGlucoseSample(
+             date: sample.date,
+-            quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: sample.valueMgDL),
++            quantity: LoopQuantity(unit: .milligramsPerDeciliter,
++                                   doubleValue: state.sendCleanedReadings ? cleaned.value : sample.valueMgDL),
+             condition: loopCondition,
+             trend: Self.mapTrend(sample.trend),
+             trendRate: sample.rateOfChangeMgDLPerMinute.map {
+@@ -678,7 +684,8 @@ extension LibreLoopCGMManager {
+         )
+ 
+         let displayTag = isDisplayOnly ? " (display-only)" : (usesCheckBGForDosing ? " (check BG, dosing: switch on)" : "")
+-        llog("forwarding to Loop\(displayTag): \(Int(sample.valueMgDL)) mg/dL lifeCount=\(sample.lifeCount) sampleDate=\(sample.date.timeIntervalSince1970)")
++        let cleanTag = state.sendCleanedReadings && abs(cleaned.offset) >= 0.5 ? " cleaned \(Int(cleaned.value.rounded())) (\(cleaned.reason.rawValue))" : ""
++        llog("forwarding to Loop\(displayTag)\(cleanTag): \(Int(sample.valueMgDL)) mg/dL lifeCount=\(sample.lifeCount) sampleDate=\(sample.date.timeIntervalSince1970)")
+         // Advance the throttle clock on every forward — actionable or
+         // display-only — so the ~5-min cadence also holds through a warmup
+         // window that is entirely display-only. If only actionable forwards
+diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+new file mode 100644
+index 0000000..2b1d563
+--- /dev/null
++++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+@@ -0,0 +1,180 @@
++//
++//  LibreLoopCleanerTests.swift
++//  LibreLoopTests
++//
++//  Fenix fenix-08 (2026-11-29): the reading cleaner, docs/CGM_CLEANING.md.
++//
++
++import XCTest
++@testable import LibreLoop
++
++final class LibreLoopCleanerTests: XCTestCase {
++
++    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
++
++    /// Feed one reading a minute; returns the outputs.
++    private func run(_ values: [Double], cleaner: inout LibreLoopCleaner, start: Int = 0) -> [LibreLoopCleaner.Output] {
++        values.enumerated().map { i, v in cleaner.clean(raw: v, at: t0.addingTimeInterval(Double(start + i) * 60)) }
++    }
++
++    private func steady(_ v: Double, _ n: Int, slope: Double = 0) -> [Double] { (0..<n).map { v + Double($0) * slope } }
++
++    func testNormalReadingsPassUntouched() {
++        var c = LibreLoopCleaner()
++        let raw = steady(120, 30, slope: -1.2) + steady(84, 20, slope: 2.5)
++        let out = run(raw, cleaner: &c)
++        XCTAssertEqual(out.map(\.value), raw, "readings inside the body limits are never changed (no lag)")
++        XCTAssertFalse(out.contains { $0.reason != .pass && $0.reason != .noHistory })
++    }
++
++    func testOneReadingSpikeIsHeldAtTheLine() {
++        var c = LibreLoopCleaner()
++        var raw = steady(100, 20)
++        raw.append(75)                 // one bad reading
++        raw += steady(100, 5)
++        let out = run(raw, cleaner: &c)
++        XCTAssertEqual(out[20].reason, .blip)
++        XCTAssertEqual(out[20].value, 100, accuracy: 0.5)
++        XCTAssertEqual(out[21].value, 100, accuracy: 0.5)
++        XCTAssertEqual(out[21].reason, .pass)
++    }
++
++    func testCompressionIsHeldThenReleased() {
++        var c = LibreLoopCleaner()
++        var raw = steady(110, 20)
++        raw += steady(85, 25, slope: -0.2)  // compression: -25 at once, then sits with a slow drift (above 70)
++        raw += steady(105, 10)              // uncompresses
++        let out = run(raw, cleaner: &c)
++        let hold = out[20..<45]
++        XCTAssertTrue(hold.allSatisfy { $0.value > 103 }, "Loop never sees the compression drop: \(hold.map { Int($0.value) })")
++        XCTAssertTrue(out[24...44].contains { $0.reason == .hold || $0.reason == .holdOpened })
++        // the slow real drift inside the compression still shows, shifted
++        XCTAssertLessThan(out[44].value, out[25].value)
++        // released on the up step, and lands on the readings within a few minutes without a jump
++        XCTAssertTrue(out[45...].contains { $0.reason == .released })
++        XCTAssertEqual(out.last!.value, 105, accuracy: 0.5)
++        for i in 45..<out.count { XCTAssertLessThan(abs(out[i].value - out[i - 1].value), 9) }
++    }
++
++    func testRealFallAtBodyRatePasses() {
++        var c = LibreLoopCleaner()
++        let raw = steady(250, 20, slope: -1) + steady(230, 30, slope: -4.5)   // the 11-28 crash shape
++        let out = run(raw, cleaner: &c)
++        XCTAssertEqual(out.map(\.value), raw)
++    }
++
++    func testFallFasterThanTheLimitIsNeverMasked() {
++        var c = LibreLoopCleaner()
++        let raw = steady(200, 20) + steady(188, 12, slope: -12)   // keeps dropping 12/min
++        let out = run(raw, cleaner: &c)
++        // after the first reading the cleaner follows the raw fall
++        for i in 21..<out.count { XCTAssertEqual(out[i].value, raw[i], accuracy: 0.01, "minute \(i)") }
++        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5)
++        XCTAssertTrue(out.contains { $0.reason == .fastFall })
++    }
++
++    func testRealLowEndsAHold() {
++        var c = LibreLoopCleaner()
++        let raw = steady(90, 20) + steady(62, 40)    // drop then stays low: after 15 min below 70 the hold ends
++        let out = run(raw, cleaner: &c)
++        XCTAssertTrue(out.contains { $0.reason == .safetyLow })
++        XCTAssertEqual(out.last!.value, 62, accuracy: 0.5, "a real low reaches Loop")
++        let firstLowAt = out.indices.first { out[$0].value < 70 }!
++        XCTAssertLessThanOrEqual(firstLowAt - 20, 16, "hidden for at most 15 min, then shown at once")
++    }
++
++    func testVeryLowEndsAHoldFaster() {
++        var c = LibreLoopCleaner()
++        let raw = steady(75, 20) + steady(50, 20)
++        let out = run(raw, cleaner: &c)
++        let firstBelow55 = out.indices.first { out[$0].value < 55 }!
++        XCTAssertLessThanOrEqual(firstBelow55 - 20, 6)
++    }
++
++    func testRiseAfterALowIsFollowedNotHeldDown() {
++        var c = LibreLoopCleaner()
++        let raw = steady(65, 20) + steady(80, 20, slope: 3)   // rescue carbs: +15 then climbing 3/min
++        let out = run(raw, cleaner: &c)
++        XCTAssertFalse(out.contains { $0.reason == .holdOpened })
++        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5, "caught up with the real rise")
++        XCTAssertTrue(out.contains { $0.reason == .rising })
++    }
++
++    func testGapResetsAndPassesRaw() {
++        var c = LibreLoopCleaner()
++        _ = run(steady(100, 20), cleaner: &c)
++        let out = run([140, 141, 142], cleaner: &c, start: 40)   // 20-minute gap
++        XCTAssertEqual(out[0].reason, .gapReset)
++        XCTAssertEqual(out.map(\.value), [140, 141, 142])
++    }
++
++    func testWithTooLittleHistoryRawPasses() {
++        var c = LibreLoopCleaner()
++        let out = run([100, 101, 60, 61], cleaner: &c)
++        XCTAssertEqual(out.map(\.value), [100, 101, 60, 61], "no line yet: stock behaviour")
++    }
++
++    func testBackstopEndsALongHold() {
++        var c = LibreLoopCleaner()
++        let raw = steady(120, 20) + steady(95, 200)   // compression that never releases (stays above 70)
++        let out = run(raw, cleaner: &c)
++        XCTAssertTrue(out.contains { $0.reason == .backstop })
++        XCTAssertEqual(out.last!.value, 95, accuracy: 0.5)
++    }
++
++    func testNonFiniteAndOutOfOrderPass() {
++        var c = LibreLoopCleaner()
++        _ = run(steady(100, 10), cleaner: &c)
++        XCTAssertEqual(c.clean(raw: 90, at: t0).value, 90)        // older than the last reading
++        XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(3600)).value.isNaN)
++    }
++}
++
++extension LibreLoopCleanerTests {
++    /// A compression that drops below 70 is only held for 15 minutes (safety), then Loop sees it.
++    func testCompressionBelow70IsHeldOnly15Minutes() {
++        var c = LibreLoopCleaner()
++        let raw = steady(95, 20) + steady(66, 40)
++        let out = run(raw, cleaner: &c)
++        XCTAssertTrue(out[20...30].allSatisfy { $0.value > 85 })
++        XCTAssertEqual(out.last!.value, 66, accuracy: 0.5)
++    }
++}
++
++extension LibreLoopCleanerTests {
++    /// Review 2026-11-29 #1: a second down step during a hold adds only that step, never the open offset again.
++    func testSecondStepDoesNotDoubleTheOffset() {
++        var c = LibreLoopCleaner()
++        let raw = steady(120, 20) + steady(95, 10) + steady(72, 10)
++        let out = run(raw, cleaner: &c)
++        XCTAssertTrue(out.allSatisfy { $0.value <= 121 }, "never above the pre-step line: \(out.map { Int($0.value) })")
++    }
++
++    /// Review #2: a compression that recovers gradually releases; the value never stays above raw once raw is back.
++    func testGradualRecoveryReleases() {
++        var c = LibreLoopCleaner()
++        let raw = steady(110, 20) + steady(85, 10) + steady(85, 6, slope: 5) + steady(115, 15)
++        let out = run(raw, cleaner: &c)
++        XCTAssertTrue(out[20...].allSatisfy { $0.value <= 116 }, "\(out.map { Int($0.value) })")
++        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5)
++        XCTAssertFalse(c.isHolding)
++    }
++
++    /// Review #3: a real low hovering 66-72 still ends the hold within ~15 min (the clock is not restarted by a 71).
++    func testLowHoveringAround70EndsTheHold() {
++        var c = LibreLoopCleaner()
++        let hover: [Double] = (0..<40).map { $0 % 3 == 2 ? 72 : 66 }
++        let raw = steady(95, 20) + hover
++        let out = run(raw, cleaner: &c)
++        let shown = out.indices.first { $0 >= 20 && out[$0].value < 75 }!
++        XCTAssertLessThanOrEqual(shown - 20, 16, "\(out.map { Int($0.value) })")
++    }
++
++    /// Review #4: walking back after the backstop never masks a very low reading.
++    func testVeryLowDuringWalkBackShowsAtOnce() {
++        var c = LibreLoopCleaner()
++        let raw = steady(120, 20) + steady(95, 182) + [50, 50]
++        let out = run(raw, cleaner: &c)
++        XCTAssertEqual(out.last!.value, 50, accuracy: 0.5)
++    }
++}
+diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+index 3c9111e..64b0f62 100644
+--- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
++++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+@@ -17,6 +17,7 @@ struct LibreLoopSettingsView: View {
+     @State private var showingAllReadings = false
+     @State private var showingMinuteByMinuteWarning = false
+     @State private var confirmingCheckBGDosing = false
++    @State private var confirmingSendCleaned = false
+     @State private var mirrorURLDraft = ""
+     @State private var mirrorSecretDraft = ""
+     @State private var activityFilter: ActivityFilter = .all
+@@ -86,6 +87,15 @@ struct LibreLoopSettingsView: View {
+         } message: {
+             Text(String(format: LocalizedString("The sensor marks some readings \"check BG\" (shown as Display only), for example during its first 12 hours. With this on, %1$@ doses from those readings like any other, including trend and retrospective correction. Readings with a sensor fault, warmup, expiry or an out-of-range value are still never used. %1$@'s max bolus, max basal, suspend threshold and IOB limit are unchanged.", comment: "Fenix: check-BG dosing confirmation message (1: appName)"), appName))
+         }
++        // Fenix fenix-08: confirm before Loop starts getting cleaned readings.
++        .confirmationDialog(LocalizedString("Send cleaned readings?", comment: "Fenix: cleaned readings confirmation title"), isPresented: $confirmingSendCleaned, titleVisibility: .visible) {
++            Button(LocalizedString("Turn On", comment: "Fenix: confirm turning on cleaned readings")) {
++                viewModel.setSendCleanedReadings(true)
++            }
++            Button(LocalizedString("Cancel", comment: "Cancel button"), role: .cancel) { }
++        } message: {
++            Text(String(format: LocalizedString("%1$@ will get each reading after it is checked against the last 15 minutes: one-off spikes and compression drops are held at the line, real rises and falls pass. A real low is never hidden for more than 15 minutes (5 minutes below 55). Turn on only after the replay on your own readings has passed.", comment: "Fenix: cleaned readings confirmation message (1: appName)"), appName))
++        }
+         .onAppear { viewModel.subscribe() }
+         .onDisappear { viewModel.unsubscribe() }
+     }
+@@ -564,6 +574,22 @@ struct LibreLoopSettingsView: View {
+                  : String(format: LocalizedString("Off: readings the sensor marks \"check BG\" are shown in %1$@ but not used for dosing (standard).", comment: "Fenix: check-BG dosing footer when off (1: appName)"), appName))
+                 .font(.caption)
+                 .foregroundStyle(viewModel.doseFromCheckBGReadingsEnabled ? .orange : .secondary)
++            // Fenix fenix-08: send cleaned readings (default off).
++            Toggle(LocalizedString("Send cleaned readings", comment: "Fenix: toggle to send cleaned readings"), isOn: Binding(
++                get: { viewModel.sendCleanedReadingsEnabled },
++                set: { newValue in
++                    if newValue {
++                        confirmingSendCleaned = true
++                    } else {
++                        viewModel.setSendCleanedReadings(false)
++                    }
++                }
++            ))
++            Text(viewModel.sendCleanedReadingsEnabled
++                 ? String(format: LocalizedString("On: %1$@ gets each reading after spikes and compression drops are held at the recent line.", comment: "Fenix: cleaned readings footer when on (1: appName)"), appName)
++                 : String(format: LocalizedString("Off: %1$@ gets the sensor's readings as they are (standard). The cleaned value is still worked out and recorded.", comment: "Fenix: cleaned readings footer when off (1: appName)"), appName))
++                .font(.caption)
++                .foregroundStyle(viewModel.sendCleanedReadingsEnabled ? .orange : .secondary)
+         }
+     }
+ 
+@@ -769,6 +795,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+     @Published private(set) var pairedWith: String?
+     @Published private(set) var minuteByMinuteForwardingEnabled: Bool
+     @Published private(set) var doseFromCheckBGReadingsEnabled: Bool
++    @Published private(set) var sendCleanedReadingsEnabled: Bool
+     @Published private(set) var minuteMirrorEnabled: Bool
+     @Published private(set) var minuteMirrorURL: String?
+     @Published private(set) var mirrorHasSecret: Bool
+@@ -811,6 +838,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+         self.pairedWith = cgmManager.pairedWith
+         self.minuteByMinuteForwardingEnabled = cgmManager.state.experimentalMinuteByMinuteForwarding
+         self.doseFromCheckBGReadingsEnabled = cgmManager.state.doseFromCheckBGReadings
++        self.sendCleanedReadingsEnabled = cgmManager.state.sendCleanedReadings
+         self.minuteMirrorEnabled = cgmManager.state.minuteMirrorEnabled
+         self.minuteMirrorURL = cgmManager.state.minuteMirrorURL
+         self.mirrorHasSecret = LibreLoopMinuteMirror.hasAPISecret()
+@@ -849,6 +877,10 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+         cgmManager.setDoseFromCheckBGReadings(enabled)
+     }
+ 
++    func setSendCleanedReadings(_ enabled: Bool) {
++        cgmManager.setSendCleanedReadings(enabled)
++    }
++
+     @MainActor
+     func makeStreamDebugViewModel() -> LibreLoopStreamDebugViewModel {
+         LibreLoopStreamDebugViewModel(cgmManager: cgmManager)
+@@ -899,6 +931,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+             self.pairedWith = manager.pairedWith
+             self.minuteByMinuteForwardingEnabled = state.experimentalMinuteByMinuteForwarding
+             self.doseFromCheckBGReadingsEnabled = state.doseFromCheckBGReadings
++            self.sendCleanedReadingsEnabled = state.sendCleanedReadings
+             self.minuteMirrorEnabled = state.minuteMirrorEnabled
+             self.minuteMirrorURL = state.minuteMirrorURL
+         }

@@ -157,13 +157,14 @@ index e276e97..9923e72 100644
          raw["generation"] = generation.map { Int($0) }
 diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
 new file mode 100644
-index 0000000..a11bef7
+index 0000000..f5b6449
 --- /dev/null
 +++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,334 @@
 +import Foundation
 +import CryptoKit
 +import Security
++import LoopKit
 +
 +/// Fenix (2026-11-29): copies EVERY reading LibreLoop receives to Nightscout, so the hub has the sensor's full
 +/// ~1/min stream for analysis. That includes the 4 of every 5 realtime readings the forward throttle holds back,
@@ -371,6 +372,27 @@ index 0000000..a11bef7
 +
 +    public static func hasAPISecret() -> Bool { storedSecretHash() != nil }
 +
++    // MARK: Loop's own Nightscout login (fenix-06 v2, Jeff 2026-11-29: "I have no idea what the info is")
++
++    /// The site + API secret Loop's Nightscout service saved, read from the app's Keychain exactly as
++    /// NightscoutService does (`KeychainManager.getNightscoutCredentials`, account "NightscoutAPI") and as
++    /// NightscoutRemoteCGM reads its own item (do/catch -> nil). Both plugins run in the same app, so they share the
++    /// app's default Keychain access group. Nil when Loop has no Nightscout service set up.
++    public static func loopNightscoutCredentials() -> (url: URL, apiSecret: String)? {
++        guard let c = try? KeychainManager().getInternetCredentials(account: "NightscoutAPI"), !c.password.isEmpty else { return nil }
++        return (c.url, c.password)
++    }
++
++    /// Host of Loop's Nightscout site, for the settings screen. Never the secret.
++    public static func loopNightscoutHost() -> String? { loopNightscoutCredentials()?.url.host }
++
++    static func sha1Hex(_ s: String) -> String {
++        Insecure.SHA1.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
++    }
++
++    /// For tests: Loop's Nightscout login; production reads the Keychain.
++    var loopCredentialsProvider: () -> (url: URL, apiSecret: String)? = { LibreLoopMinuteMirror.loopNightscoutCredentials() }
++
 +    static func storedSecretHash() -> String? {
 +        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
 +                                kSecAttrService as String: keychainService,
@@ -387,17 +409,24 @@ index 0000000..a11bef7
 +    /// For tests: the secret hash to send; production reads the Keychain.
 +    var secretHashProvider: () -> String? = { LibreLoopMinuteMirror.storedSecretHash() }
 +
++    /// Where to send and with which secret hash. Loop's own Nightscout login comes first (same site and secret
++    /// Loop already uploads to, so http is allowed there: nothing new is exposed). Otherwise the URL + secret typed
++    /// into LibreLoop, https only (review 2026-11-29).
++    func target(baseURL: String?) -> (url: URL, secretHash: String)? {
++        let entries: (URL) -> URL = { $0.appendingPathComponent("api/v1/entries") }
++        if let loop = loopCredentialsProvider(), loop.url.scheme == "https" || loop.url.scheme == "http" {
++            return (entries(loop.url), Self.sha1Hex(loop.apiSecret))
++        }
++        guard let base = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty,
++              let url = URL(string: base), url.scheme == "https",
++              let secret = secretHashProvider(), !secret.isEmpty else { return nil }
++        return (entries(url), secret)
++    }
++
 +    private func sendIfDue(baseURL: String?) {
 +        guard !inFlight, !pending.isEmpty, now() >= nextAttemptAt else { return }
-+        guard let base = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty,
-+              let url = URL(string: base.hasSuffix("/") ? base + "api/v1/entries" : base + "/api/v1/entries"),
-+              url.scheme == "https" else {
-+            // https only: the request carries the API secret hash (review 2026-11-29).
-+            setError("Nightscout URL not set (https:// only)")
-+            return
-+        }
-+        guard let secret = secretHashProvider(), !secret.isEmpty else {
-+            setError("Nightscout API secret not set")
++        guard let (url, secret) = target(baseURL: baseURL) else {
++            setError("Nightscout is not set up in Loop")
 +            return
 +        }
 +        let batch = Array(pending.prefix(Self.maxBatch))
@@ -468,10 +497,10 @@ index 0000000..a11bef7
 +}
 diff --git a/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
 new file mode 100644
-index 0000000..8addc2e
+index 0000000..66f35c1
 --- /dev/null
 +++ b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,186 @@
 +import XCTest
 +@testable import LibreLoop
 +
@@ -512,6 +541,7 @@ index 0000000..8addc2e
 +        c.protocolClasses = [StubProtocol.self]
 +        let m = LibreLoopMinuteMirror(fileURL: file, session: URLSession(configuration: c), now: { [unowned self] in self.clock })
 +        m.secretHashProvider = { "abc123" }
++        m.loopCredentialsProvider = { nil }
 +        return m
 +    }
 +
@@ -601,8 +631,9 @@ index 0000000..8addc2e
 +    func testNoSecretQueuesOnly() {
 +        let m = makeMirror()
 +        m.secretHashProvider = { nil }
++        m.loopCredentialsProvider = { nil }
 +        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
-+        waitFor({ m.currentStatus.lastError == "Nightscout API secret not set" }, "error")
++        waitFor({ m.currentStatus.lastError == "Nightscout is not set up in Loop" }, "error")
 +        XCTAssertEqual(m.currentStatus.queued, 1)
 +        XCTAssertTrue(StubProtocol.requests.isEmpty)
 +    }
@@ -610,6 +641,7 @@ index 0000000..8addc2e
 +    func testSameReadingReplacedNotDuplicated() {
 +        let m = makeMirror()
 +        m.secretHashProvider = { nil }
++        m.loopCredentialsProvider = { nil }
 +        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
 +        m.enqueue(.init(sample: sample(1, 101), serial: "A"), enabled: true, baseURL: "https://ns.example")
 +        waitFor({ m.currentStatus.lastError != nil }, "settled")
@@ -619,6 +651,7 @@ index 0000000..8addc2e
 +    func testQueueSurvivesRelaunch() {
 +        let m = makeMirror()
 +        m.secretHashProvider = { nil }
++        m.loopCredentialsProvider = { nil }
 +        for i in 1...3 { m.enqueue(.init(sample: sample(UInt16(i), 100), serial: "A"), enabled: true, baseURL: "https://ns.example") }
 +        waitFor({ m.currentStatus.queued == 3 }, "queued")
 +        let m2 = makeMirror()
@@ -636,9 +669,26 @@ index 0000000..8addc2e
 +        XCTAssertEqual(back.minuteMirrorURL, "https://ns.example")
 +        XCTAssertNil(LibreLoopCGMManagerState().rawValue["minuteMirrorEnabled"], "off = absent (stock rawState unchanged)")
 +    }
++
++    // fenix-06 v2: Loop's own Nightscout login is used first, hashed; http allowed only for Loop's own site.
++    func testUsesLoopsNightscoutLogin() {
++        let m = LibreLoopMinuteMirror(fileURL: nil)
++        m.secretHashProvider = { "typed-hash" }
++        m.loopCredentialsProvider = { (URL(string: "http://100.1.2.3:1337")!, "s3cret") }
++        let t = m.target(baseURL: "https://typed.example")
++        XCTAssertEqual(t?.url.absoluteString, "http://100.1.2.3:1337/api/v1/entries")
++        XCTAssertEqual(t?.secretHash, LibreLoopMinuteMirror.sha1Hex("s3cret"))
++        XCTAssertEqual(LibreLoopMinuteMirror.sha1Hex("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d")
++        // No Loop login: the typed https URL + stored hash; http typed by hand is refused.
++        m.loopCredentialsProvider = { nil }
++        XCTAssertEqual(m.target(baseURL: "https://typed.example/")?.url.absoluteString, "https://typed.example/api/v1/entries")
++        XCTAssertNil(m.target(baseURL: "http://typed.example"))
++        m.secretHashProvider = { nil }
++        XCTAssertNil(m.target(baseURL: "https://typed.example"))
++    }
 +}
 diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
-index 698cf24..af19071 100644
+index 698cf24..3c9111e 100644
 --- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
 +++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
 @@ -17,6 +17,8 @@ struct LibreLoopSettingsView: View {
@@ -658,7 +708,7 @@ index 698cf24..af19071 100644
              developerSection
              activitySection
              deleteSection
-@@ -491,6 +494,37 @@ struct LibreLoopSettingsView: View {
+@@ -491,6 +494,43 @@ struct LibreLoopSettingsView: View {
      /// off (samples throttled to ~5 min) because Loop's dosing cadence was
      /// designed against 5-min CGM input. Turning it on requires the user
      /// to read the warning sheet.
@@ -669,6 +719,11 @@ index 698cf24..af19071 100644
 +                get: { viewModel.minuteMirrorEnabled },
 +                set: { viewModel.setMinuteMirror(enabled: $0, url: mirrorURLDraft) }
 +            ))
++            if let host = viewModel.loopNightscoutHost {
++                // fenix-06 v2: uses the Nightscout login Loop already has; nothing to type.
++                Text(String(format: LocalizedString("Using %1$@'s Nightscout (%2$@)", comment: "Fenix: minute mirror uses Loop's Nightscout (1: appName, 2: host)"), appName, host))
++                    .font(.caption)
++            } else {
 +            TextField(LocalizedString("Nightscout URL", comment: "Fenix: minute mirror URL field"), text: $mirrorURLDraft)
 +                .keyboardType(.URL)
 +                .textInputAutocapitalization(.never)
@@ -683,6 +738,7 @@ index 698cf24..af19071 100644
 +                    viewModel.saveMirrorSecret(mirrorSecretDraft)
 +                    mirrorSecretDraft = ""
 +                }
++            }
 +            Text(viewModel.mirrorStatusText)
 +                .font(.caption)
 +                .foregroundStyle(viewModel.mirrorStatusIsError ? .orange : .secondary)
@@ -696,13 +752,15 @@ index 698cf24..af19071 100644
      private var forwardingSection: some View {
          Section(String(format: LocalizedString("Forwarding to %1$@", comment: "Settings section: forwarding (1: appName)"), appName)) {
              Toggle(LocalizedString("Send every reading (experimental)", comment: "Experimental minute-by-minute forwarding toggle"), isOn: Binding(
-@@ -729,6 +763,23 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+@@ -729,6 +769,25 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
      @Published private(set) var pairedWith: String?
      @Published private(set) var minuteByMinuteForwardingEnabled: Bool
      @Published private(set) var doseFromCheckBGReadingsEnabled: Bool
 +    @Published private(set) var minuteMirrorEnabled: Bool
 +    @Published private(set) var minuteMirrorURL: String?
 +    @Published private(set) var mirrorHasSecret: Bool
++    /// Host of Loop's own Nightscout site when Loop has one set up (fenix-06 v2); read once per screen open.
++    @Published private(set) var loopNightscoutHost: String?
 +    @Published private(set) var mirrorStatus = LibreLoopMinuteMirror.Status()
 +
 +    var mirrorStatusIsError: Bool { minuteMirrorEnabled && mirrorStatus.lastError != nil }
@@ -720,13 +778,14 @@ index 698cf24..af19071 100644
  
      init(cgmManager: LibreLoopCGMManager) {
          self.cgmManager = cgmManager
-@@ -752,6 +803,22 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+@@ -752,6 +811,23 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
          self.pairedWith = cgmManager.pairedWith
          self.minuteByMinuteForwardingEnabled = cgmManager.state.experimentalMinuteByMinuteForwarding
          self.doseFromCheckBGReadingsEnabled = cgmManager.state.doseFromCheckBGReadings
 +        self.minuteMirrorEnabled = cgmManager.state.minuteMirrorEnabled
 +        self.minuteMirrorURL = cgmManager.state.minuteMirrorURL
 +        self.mirrorHasSecret = LibreLoopMinuteMirror.hasAPISecret()
++        self.loopNightscoutHost = LibreLoopMinuteMirror.loopNightscoutHost()
 +        self.mirrorStatus = cgmManager.minuteMirror.currentStatus
 +        cgmManager.minuteMirror.setOnStatusChange { [weak self] s in self?.mirrorStatus = s }
 +    }
@@ -743,7 +802,7 @@ index 698cf24..af19071 100644
      }
  
      /// Region codes as DiaBLE names them, with the raw code kept for reports.
-@@ -823,6 +890,8 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+@@ -823,6 +899,8 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
              self.pairedWith = manager.pairedWith
              self.minuteByMinuteForwardingEnabled = state.experimentalMinuteByMinuteForwarding
              self.doseFromCheckBGReadingsEnabled = state.doseFromCheckBGReadings
