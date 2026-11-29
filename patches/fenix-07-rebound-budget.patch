@@ -1,0 +1,708 @@
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmOutput.swift b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmOutput.swift
+index da40a36..838dc1f 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmOutput.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmOutput.swift
+@@ -18,6 +18,8 @@ public struct AlgorithmOutput<CarbEntryType: CarbEntry> {
+     public var guardAndRunway: GuardAndRunwayOutput?
+     /// Set when the slowRetrospectiveCorrection experiment ran and dosing was recommended.
+     public var slowRetrospectiveCorrection: SlowRetrospectiveCorrectionOutput?
++    /// Set when the reboundBudget experiment ran and automatic dosing was recommended.
++    public var reboundBudget: ReboundBudgetOutput?
+ 
+     public init(
+         recommendationResult: Result<LoopAlgorithmDoseRecommendation, Error>,
+@@ -27,7 +29,8 @@ public struct AlgorithmOutput<CarbEntryType: CarbEntry> {
+         activeInsulin: Double? = nil,
+         activeCarbs: Double? = nil,
+         guardAndRunway: GuardAndRunwayOutput? = nil,
+-        slowRetrospectiveCorrection: SlowRetrospectiveCorrectionOutput? = nil
++        slowRetrospectiveCorrection: SlowRetrospectiveCorrectionOutput? = nil,
++        reboundBudget: ReboundBudgetOutput? = nil
+     ) {
+         self.recommendationResult = recommendationResult
+         self.predictedGlucose = predictedGlucose
+@@ -37,6 +40,7 @@ public struct AlgorithmOutput<CarbEntryType: CarbEntry> {
+         self.activeCarbs = activeCarbs
+         self.guardAndRunway = guardAndRunway
+         self.slowRetrospectiveCorrection = slowRetrospectiveCorrection
++        self.reboundBudget = reboundBudget
+     }
+ 
+     public var recommendation: LoopAlgorithmDoseRecommendation? {
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
+index 1893bc6..690837a 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
+@@ -60,6 +60,16 @@ public enum ExperimentOption: String, Codable, CaseIterable, Sendable {
+     /// glucose history reads as unexplained rise and pushes the level up: pass carbs for the whole history.
+     /// With 12 h of history the level reaches only about 40 % of its working value.
+     case slowRetrospectiveCorrection
++
++    /// Fenix rebound budget (Jeff Brown, 2026-11-29). After a low (a reading below 70 mg/dL, or below 80 and
++    /// falling), while no carbs have been entered and glucose is still climbing back (within 2 h of the low and
++    /// rising faster than 0.5 mg/dL/min), automatic insulin above scheduled basal is capped at what the rebound
++    /// itself needs: (highest − lowest glucose) ÷ ISF, less basal withheld during the low, plus 1 U, less what has
++    /// been given since the low. It ends 3 h after glucose is back above 80, or once glucose is 170 mg/dL above the
++    /// low or still rising 2.5 h after it. It only ever lowers automatic insulin; manual boluses and Loop's limits
++    /// are unchanged. Port of the loopkit-lab shadow column `rb2`, stateless (rebuilt from the glucose history on
++    /// every run, like the post-low rise-cut).
++    case reboundBudget
+ }
+ 
+ /// Loop's glucose-based application factor (`glucoseBasedApplicationFactor`).
+@@ -83,6 +93,7 @@ struct ExperimentParameters: Equatable {
+     var volatilityBand: VolatilityBand? = nil
+     var runwayReserve: RunwayReserve? = nil
+     var slowRetrospectiveCorrection: SlowRetrospectiveCorrection? = nil
++    var reboundBudget: ReboundBudget? = nil
+ 
+     static let none = ExperimentParameters()
+ 
+@@ -106,6 +117,9 @@ struct ExperimentParameters: Equatable {
+         if experiments.contains(.slowRetrospectiveCorrection) {
+             slowRetrospectiveCorrection = SlowRetrospectiveCorrection()
+         }
++        if experiments.contains(.reboundBudget) {
++            reboundBudget = ReboundBudget()
++        }
+     }
+ 
+     init() {}
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/ReboundBudget.swift b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/ReboundBudget.swift
+new file mode 100644
+index 0000000..c6d4306
+--- /dev/null
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/ReboundBudget.swift
+@@ -0,0 +1,203 @@
++//
++//  ReboundBudget.swift
++//  LoopAlgorithm
++//
++//  Fenix (Jeff Brown) 2026-11-29. The `reboundBudget` experiment: a cap on automatic insulin while glucose climbs
++//  back after a low. Port of loopkit-lab shadow column `rb2` (shadow.py rb_track / rb_apply, RB2 config), on the
++//  hub since 2026-10-25 and on top of Guard + Runway (`gr_rb2`) since 2026-11-20.
++//
++//  Why: after a low, the rescue carbs are almost never entered. The rebound looks like an unexplained rise, so
++//  retrospective correction and momentum dose it, and that insulin lands after the rescue carbs are spent: a second
++//  low. In Jeff's history every extra unit auto-bolused on the rise raised the odds of a second low ×1.55.
++//
++//  It can only LOWER automatic insulin. Manual boluses, max bolus, max basal, the suspend threshold and the IOB limit
++//  are untouched. With the experiment off (the default) nothing here runs.
++//
++
++import Foundation
++
++extension ExperimentParameters {
++    struct ReboundBudget: Equatable {
++        /// A reading below this opens an episode.
++        var lowThreshold = 70.0
++        /// A falling reading below this also opens one.
++        var fallingThreshold = 80.0
++        /// The first reading at or above this after the low is the recovery; the episode ends `window` later.
++        var recoveredGlucose = 80.0
++        var window: TimeInterval = .hours(3)
++        /// The budget no longer applies once glucose rose this far above the nadir (a real meal or need)…
++        var releaseRise = 170.0
++        /// …or while glucose is still rising faster than `releaseSlope` this long after the nadir.
++        var releaseAfter: TimeInterval = .minutes(150)
++        var releaseSlope = 0.5           // mg/dL/min
++        /// Only while the rebound is still climbing: within `riseWindow` of the nadir and faster than `riseSlope`.
++        var riseWindow: TimeInterval = .minutes(120)
++        var riseSlope = 0.5              // mg/dL/min
++        /// Extra units allowed on top of the rise the budget covers.
++        var margin = 1.0
++        /// Readings this close are consecutive for the "falling" test (7.5 min).
++        var consecutive: TimeInterval = .minutes(7.5)
++    }
++}
++
++/// What the rebound budget did on one run, for display and upload.
++public struct ReboundBudgetOutput: Equatable {
++    /// True when the cap was in force on this run.
++    public var active: Bool
++    /// Why it was or wasn't: "no low", "ended", "released", "not climbing", "capping".
++    public var phase: String
++    /// mg/dL; nil when there is no open episode.
++    public var nadir: Double?
++    public var highest: Double?
++    /// Units: insulin above scheduled basal delivered since the low, negative IOB during the low, and what is left.
++    public var used: Double?
++    public var withheld: Double?
++    public var allowance: Double?
++    /// Automatic bolus before the cap, units (nil when no automatic bolus was recommended).
++    public var uncappedBolus: Double?
++}
++
++extension Algorithm {
++
++    /// One episode, rebuilt from the glucose history on every run (no stored state, like the post-low rise-cut).
++    struct ReboundEpisode {
++        var start: Date
++        var nadir: Double
++        var nadirDate: Date
++        var recovery: Date?
++        var end: Date?
++        var highest: Double
++        var released = false
++        var lowPhaseDates: [Date] = []
++    }
++
++    /// Slope over the last ~15 min, mg/dL/min: (latest − the reading 15 ± 5 min before it) / 15, as the shadow's
++    /// `_bg_ago`. Nil when there is no reading in that window.
++    static func reboundSlope<G: GlucoseValue>(_ history: ArraySlice<G>) -> Double? {
++        guard let last = history.last else { return nil }
++        let unit = LoopUnit.milligramsPerDeciliter
++        for sample in history.reversed() {
++            let age = last.startDate.timeIntervalSince(sample.startDate)
++            if abs(age - .minutes(15)) <= .minutes(5) {
++                return (last.quantity.doubleValue(for: unit) - sample.quantity.doubleValue(for: unit)) / 15.0
++            }
++            if age > .minutes(20) { break }
++        }
++        return nil
++    }
++
++    /// The open episode at the latest reading, replaying the shadow's per-cycle state machine over the readings.
++    static func reboundEpisode<G: GlucoseValue, C: CarbEntry>(glucoseHistory: [G], carbEntries: [C],
++                                                              budget: ExperimentParameters.ReboundBudget) -> ReboundEpisode? {
++        let unit = LoopUnit.milligramsPerDeciliter
++        var episode: ReboundEpisode?
++        for i in glucoseHistory.indices {
++            let sample = glucoseHistory[i]
++            let t = sample.startDate
++            let bg = sample.quantity.doubleValue(for: unit)
++            var falling = false
++            if i > glucoseHistory.startIndex {
++                let previous = glucoseHistory[i - 1]
++                falling = t.timeIntervalSince(previous.startDate) <= budget.consecutive && bg < previous.quantity.doubleValue(for: unit)
++            }
++            if bg < budget.lowThreshold || (bg < budget.fallingThreshold && falling) {
++                if episode == nil || episode?.recovery != nil {
++                    episode = ReboundEpisode(start: t, nadir: bg, nadirDate: t, highest: bg)
++                }
++                if bg < episode!.nadir { episode!.nadir = bg; episode!.nadirDate = t }
++                episode!.lowPhaseDates.append(t)
++            } else if episode != nil, episode!.recovery == nil, bg >= budget.recoveredGlucose {
++                episode!.recovery = t
++                episode!.end = t.addingTimeInterval(budget.window)
++            }
++            guard var e = episode else { continue }
++            e.highest = Swift.max(e.highest, bg)
++            if let end = e.end, t >= end { episode = nil; continue }
++            if !e.released {
++                let slope = reboundSlope(glucoseHistory[...i])
++                if bg > e.nadir + budget.releaseRise
++                    || (t.timeIntervalSince(e.nadirDate) > budget.releaseAfter && (slope ?? 0) > budget.releaseSlope) {
++                    e.released = true
++                }
++            }
++            episode = e
++        }
++        // An entered carb from the start of the episode on means the person accounted for the rebound.
++        if var e = episode, carbEntries.contains(where: { $0.startDate >= e.start.addingTimeInterval(-60) }) {
++            e.released = true
++            episode = e
++        }
++        return episode
++    }
++
++    /// The units still allowed for automatic dosing, or nil (no cap) with the reason.
++    static func reboundAllowance<G: GlucoseValue, C: CarbEntry>(
++        glucoseHistory: [G], carbEntries: [C], dosesRelativeToBasal: [BasalRelativeDose],
++        sensitivity: Double, budget: ExperimentParameters.ReboundBudget
++    ) -> ReboundBudgetOutput {
++        guard let latest = glucoseHistory.last else { return ReboundBudgetOutput(active: false, phase: "no glucose") }
++        guard let e = reboundEpisode(glucoseHistory: glucoseHistory, carbEntries: carbEntries, budget: budget) else {
++            return ReboundBudgetOutput(active: false, phase: "no low")
++        }
++        var out = ReboundBudgetOutput(active: false, phase: "", nadir: e.nadir, highest: e.highest)
++        if e.released { out.phase = "released"; return out }
++        // Insulin above scheduled basal since the episode began: boluses (automatic and manual) plus the part of
++        // any basal above schedule, prorated to the episode. Counting manual boluses too only ever lowers the cap.
++        var used = 0.0
++        for dose in dosesRelativeToBasal where dose.endDate > e.start {
++            switch dose.type {
++            case .bolus:
++                if dose.startDate >= e.start { used += dose.volume }
++            case .basal:
++                let net = dose.netBasalUnits
++                guard net > 0, dose.duration > 0 else { continue }
++                let overlap = dose.endDate.timeIntervalSince(Swift.max(dose.startDate, e.start))
++                used += net * Swift.max(0, Swift.min(1, overlap / dose.duration))
++            }
++        }
++        // Basal withheld during the low (negative IOB) is part of the rise the budget covers.
++        var withheld = 0.0
++        for date in e.lowPhaseDates {
++            withheld = Swift.max(withheld, -dosesRelativeToBasal.insulinOnBoard(at: date))
++        }
++        out.used = used
++        out.withheld = withheld
++        if e.recovery != nil {
++            let slope = reboundSlope(glucoseHistory[...])
++            if !(latest.startDate.timeIntervalSince(e.nadirDate) <= budget.riseWindow && (slope ?? 0) > budget.riseSlope) {
++                out.phase = "not climbing"
++                return out
++            }
++        }
++        guard sensitivity > 0 else { out.phase = "no sensitivity"; return out }
++        let allowance = Swift.max(0, (e.highest - e.nadir) / sensitivity - withheld) + budget.margin - used
++        out.allowance = allowance
++        out.active = true
++        out.phase = "capping"
++        return out
++    }
++
++    /// Temp-basal-only mode: no temp above scheduled basal once nothing is left. Never raises anything.
++    static func reboundCapped(_ temp: TempBasalRecommendation, allowance: Double, neutralBasalRate: Double) -> TempBasalRecommendation {
++        var capped = temp
++        if allowance <= 1e-6, capped.unitsPerHour > neutralBasalRate { capped.unitsPerHour = neutralBasalRate }
++        return capped
++    }
++
++    /// The automatic recommendation with the budget applied: the bolus is capped at what is left (nothing under
++    /// 0.05 U), and a temp above scheduled basal is cancelled once nothing is left. Never raises anything.
++    static func reboundCapped(_ recommendation: AutomaticDoseRecommendation, allowance: Double,
++                              neutralBasalRate: Double) -> AutomaticDoseRecommendation {
++        var capped = recommendation
++        if let bolus = capped.bolusUnits, bolus > 0 {
++            let allowed = allowance >= 0.05 ? Swift.min(bolus, allowance) : 0
++            capped.bolusUnits = allowed
++        }
++        // In automatic-bolus mode the temp is already capped at scheduled basal; this only matters if that changes.
++        let bolusGiven = capped.bolusUnits ?? 0
++        if allowance - bolusGiven <= 1e-6, capped.basalAdjustment.unitsPerHour > neutralBasalRate {
++            capped.basalAdjustment.unitsPerHour = neutralBasalRate
++        }
++        return capped
++    }
++}
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift b/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
+index 5b6f23b..f357789 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
+@@ -874,6 +874,7 @@ public struct Algorithm {
+         let result: Result<LoopAlgorithmDoseRecommendation,Error>
+         var guardAndRunway: GuardAndRunwayOutput?
+         var slowRetrospectiveCorrection: SlowRetrospectiveCorrectionOutput?
++        var reboundBudget: ReboundBudgetOutput?
+ 
+         do {
+             guard let latestGlucose = input.glucoseHistory.last else {
+@@ -1061,7 +1062,7 @@ public struct Algorithm {
+                     target: correctionTargets)
+                 result = .success(.init(manual: recommendation))
+             case .automaticBolus:
+-                let recommendation = recommendAutomaticDose(
++                var recommendation = recommendAutomaticDose(
+                     for: correction,
+                     applicationFactor: automaticBolusApplicationFactor(input: input, currentGlucose: latestGlucose),
+                     neutralBasalRate: scheduledBasalRate,
+@@ -1069,15 +1070,38 @@ public struct Algorithm {
+                     maxBolus: input.maxBolus,
+                     maxBasalRate: input.maxBasalRate,
+                     maxActiveInsulin: maxActiveInsulin)
++                // Fenix rebound budget: caps only, after every other limit (no-op when the experiment is off).
++                if let budget = experimentParameters.reboundBudget,
++                   let isf = scheduledSensitivity.closestPrior(to: input.predictionStart)?.value {
++                    var out = reboundAllowance(glucoseHistory: input.glucoseHistory, carbEntries: input.carbEntries,
++                                               dosesRelativeToBasal: prediction.dosesRelativeToBasal,
++                                               sensitivity: isf.doubleValue(for: .milligramsPerDeciliter), budget: budget)
++                    out.uncappedBolus = recommendation.bolusUnits
++                    if out.active, let allowance = out.allowance {
++                        recommendation = reboundCapped(recommendation, allowance: allowance, neutralBasalRate: scheduledBasalRate)
++                    }
++                    reboundBudget = out
++                }
+                 result = .success(.init(automatic: recommendation))
+             case .tempBasal:
+-                let recommendation = recommendTempBasal(
++                var recommendation = recommendTempBasal(
+                     for: correction,
+                     neutralBasalRate: scheduledBasalRate,
+                     activeInsulin: prediction.activeInsulin!,
+                     maxBolus: input.maxBolus,
+                     maxBasalRate: input.maxBasalRate,
+                     maxActiveInsulin: maxActiveInsulin)
++                // Fenix rebound budget: no temp above scheduled basal once the budget is used (no-op when off).
++                if let budget = experimentParameters.reboundBudget,
++                   let isf = scheduledSensitivity.closestPrior(to: input.predictionStart)?.value {
++                    let out = reboundAllowance(glucoseHistory: input.glucoseHistory, carbEntries: input.carbEntries,
++                                               dosesRelativeToBasal: prediction.dosesRelativeToBasal,
++                                               sensitivity: isf.doubleValue(for: .milligramsPerDeciliter), budget: budget)
++                    if out.active, let allowance = out.allowance {
++                        recommendation = reboundCapped(recommendation, allowance: allowance, neutralBasalRate: scheduledBasalRate)
++                    }
++                    reboundBudget = out
++                }
+                 result = .success(.init(automatic: AutomaticDoseRecommendation(basalAdjustment: recommendation, direction: .from(correction: correction))))
+             }
+         } catch {
+@@ -1092,7 +1116,8 @@ public struct Algorithm {
+             activeInsulin: prediction.activeInsulin,
+             activeCarbs: prediction.activeCarbs,
+             guardAndRunway: guardAndRunway,
+-            slowRetrospectiveCorrection: slowRetrospectiveCorrection
++            slowRetrospectiveCorrection: slowRetrospectiveCorrection,
++            reboundBudget: reboundBudget
+         )
+     }
+ }
+diff --git a/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift b/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
+index 4b22c82..3631e06 100644
+--- a/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
++++ b/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
+@@ -372,7 +372,7 @@ final class AlgorithmExperimentsTests: XCTestCase {
+         XCTAssertEqual(back.experiments, [.guardAndRunway])
+         XCTAssertEqual(back.volatilityBaseline, 4.2)
+         XCTAssertEqual(ExperimentOption.allCases, [.guardAndRunway, .integralRetrospectiveCorrection, .glucoseBasedApplicationFactor,
+-                                                   .slowRetrospectiveCorrection])
++                                                   .slowRetrospectiveCorrection, .reboundBudget])
+     }
+ 
+     func testFixtureRoundTripCarriesACombination() throws {
+diff --git a/LoopAlgorithm/Tests/LoopAlgorithmTests/ReboundBudgetTests.swift b/LoopAlgorithm/Tests/LoopAlgorithmTests/ReboundBudgetTests.swift
+new file mode 100644
+index 0000000..b42fdcf
+--- /dev/null
++++ b/LoopAlgorithm/Tests/LoopAlgorithmTests/ReboundBudgetTests.swift
+@@ -0,0 +1,212 @@
++//
++//  ReboundBudgetTests.swift
++//  LoopAlgorithmTests
++//
++//  Fenix (Jeff Brown) 2026-11-29. Tests for the reboundBudget experiment (ReboundBudget.swift).
++//
++
++import XCTest
++@testable import LoopAlgorithm
++
++final class ReboundBudgetTests: XCTestCase {
++
++    private let budget = ExperimentParameters.ReboundBudget()
++    private let now = ISO8601DateFormatter().date(from: "2024-01-03T12:00:00+0000")!
++
++    private func series(_ values: [Double], endingAt end: Date, spacing: TimeInterval = .minutes(5)) -> [FixtureGlucoseSample] {
++        values.enumerated().map { i, v in
++            FixtureGlucoseSample(startDate: end.addingTimeInterval(-Double(values.count - 1 - i) * spacing), quantity: .glucose(v))
++        }
++    }
++
++    private func allowance(_ glucose: [FixtureGlucoseSample], carbs: [FixtureCarbEntry] = [],
++                           doses: [BasalRelativeDose] = [], isf: Double = 55) -> ReboundBudgetOutput {
++        Algorithm.reboundAllowance(glucoseHistory: glucose, carbEntries: carbs, dosesRelativeToBasal: doses,
++                                   sensitivity: isf, budget: budget)
++    }
++
++    // A rebound: 100 -> 58 then climbing back, still within 2 h of the low and rising > 0.5 mg/dL/min.
++    private var rebound: [FixtureGlucoseSample] {
++        series([100, 92, 84, 75, 66, 60, 58, 62, 70, 80, 92, 105, 118], endingAt: now)
++    }
++
++    // MARK: - Off by default
++
++    func testParametersOffUnlessEnabled() {
++        XCTAssertNil(ExperimentParameters(experiments: [], volatilityBaseline: nil).reboundBudget)
++        XCTAssertNil(ExperimentParameters(experiments: [.guardAndRunway, .integralRetrospectiveCorrection],
++                                          volatilityBaseline: 5).reboundBudget)
++        XCTAssertEqual(ExperimentParameters(experiments: [.reboundBudget], volatilityBaseline: nil).reboundBudget, budget)
++    }
++
++    func testOffChangesNothingAndReportsNothing() {
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.glucoseHistory = rebound
++        for type in [DoseRecommendationType.tempBasal, .automaticBolus, .manualBolus] {
++            input.recommendationType = type
++            input.experiments = []
++            let out = Algorithm.run(input: input)
++            XCTAssertNil(out.reboundBudget)
++        }
++    }
++
++    func testNoLowIsInert() {
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.recommendationType = .automaticBolus
++        let standard = Algorithm.run(input: input)
++        input.experiments = [.reboundBudget]
++        let withBudget = Algorithm.run(input: input)
++        XCTAssertEqual(standard.recommendation, withBudget.recommendation)
++        XCTAssertEqual(withBudget.reboundBudget?.active, false)
++        XCTAssertEqual(withBudget.reboundBudget?.phase, "no low")
++    }
++
++    // MARK: - Episode
++
++    func testCapsWhileClimbingBackAfterALow() {
++        let out = allowance(rebound)
++        XCTAssertTrue(out.active)
++        XCTAssertEqual(out.phase, "capping")
++        XCTAssertEqual(out.nadir, 58)
++        XCTAssertEqual(out.highest, 118)
++        // (118 − 58) / 55 + 1 margin, nothing used, nothing withheld.
++        XCTAssertEqual(out.allowance!, 60.0 / 55.0 + 1.0, accuracy: 1e-9)
++    }
++
++    func testFallingBelow80AlsoOpens() {
++        let out = allowance(series([95, 88, 79, 74, 72, 76, 90, 102], endingAt: now))
++        XCTAssertNotEqual(out.phase, "no low")
++        XCTAssertEqual(out.nadir, 72)
++    }
++
++    func testEnteredCarbsRelease() {
++        let carbs = [FixtureCarbEntry(absorptionTime: .hours(2), startDate: now.addingTimeInterval(.minutes(-30)), quantity: .carbs(15))]
++        let out = allowance(rebound, carbs: carbs)
++        XCTAssertFalse(out.active)
++        XCTAssertEqual(out.phase, "released")
++        // Carbs from before the low don't release it.
++        let old = [FixtureCarbEntry(absorptionTime: .hours(2), startDate: now.addingTimeInterval(.hours(-3)), quantity: .carbs(15))]
++        XCTAssertTrue(allowance(rebound, carbs: old).active)
++    }
++
++    func testABigRiseReleases() {
++        let out = allowance(series([90, 75, 60, 80, 120, 160, 200, 235], endingAt: now))
++        XCTAssertEqual(out.phase, "released", "235 is more than 170 above the 60 nadir")
++        XCTAssertFalse(out.active)
++    }
++
++    func testNotClimbingAfterRecovery() {
++        // Back above 80 and flat: no cap (stock Loop).
++        let out = allowance(series([90, 75, 60, 70, 85, 95, 100, 100, 100, 100, 101, 100], endingAt: now))
++        XCTAssertEqual(out.phase, "not climbing")
++        XCTAssertFalse(out.active)
++    }
++
++    func testEndsThreeHoursAfterRecovery() {
++        var values: [Double] = [90, 75, 60, 85]
++        values += Array(repeating: 110, count: 40)        // 200 min at 110
++        let out = allowance(series(values, endingAt: now))
++        XCTAssertEqual(out.phase, "no low")
++        XCTAssertFalse(out.active)
++    }
++
++    func testStillLowIsCapping() {
++        // Still in the low phase: the cap is in force (any correction for a rise is bounded).
++        let out = allowance(series([100, 85, 72, 66, 63], endingAt: now))
++        XCTAssertTrue(out.active)
++        XCTAssertEqual(out.nadir, 63)
++    }
++
++    func testInsulinGivenSinceTheLowIsCounted() {
++        let start = rebound.first(where: { $0.quantity.doubleValue(for: .milligramsPerDeciliter) < 80 })!.startDate
++        let doses = [
++            BasalRelativeDose(type: .bolus, startDate: start.addingTimeInterval(.minutes(20)), endDate: start.addingTimeInterval(.minutes(20)), volume: 0.8),
++            BasalRelativeDose(type: .bolus, startDate: start.addingTimeInterval(.minutes(-30)), endDate: start.addingTimeInterval(.minutes(-30)), volume: 3),  // before the low: not counted
++            // 1 h at 2 U/h over a 1 U/h schedule, half of it inside the episode: 0.5 U counted.
++            BasalRelativeDose(type: .basal(scheduledRate: 1), startDate: start.addingTimeInterval(.minutes(-30)), endDate: start.addingTimeInterval(.minutes(30)), volume: 2),
++        ]
++        let out = allowance(rebound, doses: doses)
++        XCTAssertEqual(out.used!, 1.3, accuracy: 1e-9)
++    }
++
++    func testMissingSensitivityIsNoCap() {
++        let out = allowance(rebound, isf: 0)
++        XCTAssertFalse(out.active)
++    }
++
++    func testEmptyHistoryIsNoCap() {
++        let out = allowance([])
++        XCTAssertFalse(out.active)
++        XCTAssertEqual(out.phase, "no glucose")
++    }
++
++    // MARK: - Cap
++
++    func testCapNeverRaises() {
++        let temp = TempBasalRecommendation(unitsPerHour: 0.8, duration: .minutes(30))
++        let rec = AutomaticDoseRecommendation(basalAdjustment: temp, direction: .increase, bolusUnits: 0.4)
++        XCTAssertEqual(Algorithm.reboundCapped(rec, allowance: 2, neutralBasalRate: 1).bolusUnits, 0.4)
++        XCTAssertEqual(Algorithm.reboundCapped(rec, allowance: 0.25, neutralBasalRate: 1).bolusUnits, 0.25)
++        XCTAssertEqual(Algorithm.reboundCapped(rec, allowance: 0.04, neutralBasalRate: 1).bolusUnits, 0)
++        XCTAssertEqual(Algorithm.reboundCapped(rec, allowance: -1, neutralBasalRate: 1).bolusUnits, 0)
++        // A low temp is never touched.
++        XCTAssertEqual(Algorithm.reboundCapped(rec, allowance: -1, neutralBasalRate: 1).basalAdjustment, temp)
++        let high = TempBasalRecommendation(unitsPerHour: 3, duration: .minutes(30))
++        XCTAssertEqual(Algorithm.reboundCapped(high, allowance: 0, neutralBasalRate: 1).unitsPerHour, 1)
++        XCTAssertEqual(Algorithm.reboundCapped(high, allowance: 0.5, neutralBasalRate: 1).unitsPerHour, 3)
++        XCTAssertEqual(Algorithm.reboundCapped(temp, allowance: 0, neutralBasalRate: 1), temp)
++    }
++
++    // MARK: - Through Algorithm.run
++
++    func testRunCapsTheAutomaticBolusOnARebound() {
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.recommendationType = .automaticBolus
++        input.glucoseHistory = rebound
++        let lowStart = rebound.first(where: { $0.quantity.doubleValue(for: .milligramsPerDeciliter) < 80 })!.startDate
++        // 2 U already bolused since the low: the budget ((118−58)/55 + 1 ≈ 2.09 U) is all but used.
++        input.doses = [FixtureInsulinDose(deliveryType: .bolus, startDate: lowStart.addingTimeInterval(.minutes(25)),
++                                          endDate: lowStart.addingTimeInterval(.minutes(25)), volume: 2)]
++        input.experiments = []
++        let standard = Algorithm.run(input: input)
++        input.experiments = [.reboundBudget]
++        let capped = Algorithm.run(input: input)
++        let rb = capped.reboundBudget!
++        XCTAssertTrue(rb.active)
++        XCTAssertEqual(rb.used!, 2, accuracy: 1e-9)
++        let stockBolus = standard.recommendation?.automatic?.bolusUnits ?? 0
++        let cappedBolus = capped.recommendation?.automatic?.bolusUnits ?? 0
++        XCTAssertEqual(rb.uncappedBolus ?? 0, stockBolus, accuracy: 1e-9)
++        XCTAssertLessThanOrEqual(cappedBolus, stockBolus)
++        XCTAssertLessThanOrEqual(cappedBolus, Swift.max(0, rb.allowance!) + 1e-9)
++        // The forecast is not changed, only the dose.
++        XCTAssertEqual(standard.predictedGlucose, capped.predictedGlucose)
++    }
++
++    func testRunTempBasalModeNoHighTempOnceUsed() {
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.recommendationType = .tempBasal
++        input.glucoseHistory = rebound
++        let lowStart = rebound.first(where: { $0.quantity.doubleValue(for: .milligramsPerDeciliter) < 80 })!.startDate
++        input.doses = [FixtureInsulinDose(deliveryType: .bolus, startDate: lowStart.addingTimeInterval(.minutes(25)),
++                                          endDate: lowStart.addingTimeInterval(.minutes(25)), volume: 4)]
++        input.experiments = [.reboundBudget]
++        let out = Algorithm.run(input: input)
++        XCTAssertTrue(out.reboundBudget!.active)
++        XCTAssertLessThanOrEqual(out.reboundBudget!.allowance!, 0)
++        if let rate = out.recommendation?.automatic?.basalAdjustment.unitsPerHour {
++            XCTAssertLessThanOrEqual(rate, 1.0 + 1e-9, "no temp above the 1 U/h schedule")
++        }
++    }
++
++    func testManualBolusIsUntouched() {
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.recommendationType = .manualBolus
++        input.glucoseHistory = rebound
++        let standard = Algorithm.run(input: input)
++        input.experiments = [.reboundBudget]
++        let with = Algorithm.run(input: input)
++        XCTAssertEqual(standard.recommendation, with.recommendation)
++        XCTAssertNil(with.reboundBudget)
++    }
++}
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index e6fd9e87..e256477a 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -338,6 +338,9 @@ final class LoopDataManager: ObservableObject {
+         if UserDefaults.standard.slowRetrospectiveCorrectionEnabled {
+             experiments.insert(.slowRetrospectiveCorrection)
+         }
++        if UserDefaults.standard.reboundBudgetEnabled {
++            experiments.insert(.reboundBudget)
++        }
+         return experiments
+     }
+ 
+diff --git a/Loop/Loop/Views/CurrentSetupView.swift b/Loop/Loop/Views/CurrentSetupView.swift
+index 358ea92b..239ac683 100644
+--- a/Loop/Loop/Views/CurrentSetupView.swift
++++ b/Loop/Loop/Views/CurrentSetupView.swift
+@@ -333,6 +333,9 @@ extension ExperimentOption {
+             return NSLocalizedString("Integral Retrospective Correction", comment: "Title of integral retrospective correction experiment")
+         case .slowRetrospectiveCorrection:
+             return NSLocalizedString("Slow Retrospective Correction", comment: "Title of slow retrospective correction experiment")
++        case .reboundBudget:
++            // Fenix: same name as its row in Algorithm Experiments.
++            return NSLocalizedString("Rebound Budget (Fenix)", comment: "Title of the Fenix rebound budget experiment")
+         }
+     }
+ }
+diff --git a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+index e1674474..96f445d2 100644
+--- a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
++++ b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+@@ -43,6 +43,7 @@ public struct ExperimentsSettingsView: View {
+     @AppStorage(UserDefaults.Key.IntegralRetrospectiveCorrectionEnabled.rawValue) private var isIntegralRetrospectiveCorrectionEnabled = false
+     @AppStorage(UserDefaults.Key.GuardAndRunwayEnabled.rawValue) private var isGuardAndRunwayEnabled = false
+     @AppStorage(UserDefaults.Key.SlowRetrospectiveCorrectionEnabled.rawValue) private var isSlowRetrospectiveCorrectionEnabled = false
++    @AppStorage(UserDefaults.Key.ReboundBudgetEnabled.rawValue) private var isReboundBudgetEnabled = false
+     var automaticDosingStrategy: AutomaticDosingStrategy
+ 
+     public var body: some View {
+@@ -82,6 +83,13 @@ public struct ExperimentsSettingsView: View {
+                         name: NSLocalizedString("Integral Retrospective Correction", comment: "Title of integral retrospective correction experiment"),
+                         enabled: isIntegralRetrospectiveCorrectionEnabled)
+                 }
++                // Fenix: rebound budget (default off). Its screen is defined below in this file so the patch adds
++                // no file to the Xcode project.
++                NavigationLink(destination: ReboundBudgetSelectionView(isReboundBudgetEnabled: $isReboundBudgetEnabled)) {
++                    ExperimentRow(
++                        name: NSLocalizedString("Rebound Budget (Fenix)", comment: "Title of the Fenix rebound budget experiment"),
++                        enabled: isReboundBudgetEnabled)
++                }
+                 Text(NSLocalizedString("About 2 weeks with the same setup is a good amount of time to see a change in outcomes such as time in range and lows. Over just a few days, ordinary day-to-day variation can hide or exaggerate the effect.", comment: "Suggested length of time to try an algorithm experiment setup."))
+                     .font(.footnote)
+                     .foregroundColor(.secondary)
+@@ -101,6 +109,7 @@ extension UserDefaults {
+         case IntegralRetrospectiveCorrectionEnabled = "com.loopkit.algorithmExperiments.integralRetrospectiveCorrectionEnabled"
+         case GuardAndRunwayEnabled = "com.loopkit.algorithmExperiments.guardAndRunwayEnabled"
+         case SlowRetrospectiveCorrectionEnabled = "com.loopkit.algorithmExperiments.slowRetrospectiveCorrectionEnabled"
++        case ReboundBudgetEnabled = "com.fenix.algorithmExperiments.reboundBudgetEnabled"
+     }
+ 
+     var glucoseBasedApplicationFactorEnabled: Bool {
+@@ -139,4 +148,39 @@ extension UserDefaults {
+         }
+     }
+ 
++    var reboundBudgetEnabled: Bool {
++        get {
++            bool(forKey: Key.ReboundBudgetEnabled.rawValue) as Bool
++        }
++        set {
++            set(newValue, forKey: Key.ReboundBudgetEnabled.rawValue)
++        }
++    }
++
++}
++
++/// Fenix rebound budget switch (same layout as SlowRetrospectiveCorrectionSelectionView).
++public struct ReboundBudgetSelectionView: View {
++    @Binding var isReboundBudgetEnabled: Bool
++
++    public var body: some View {
++        ScrollView {
++            VStack(spacing: 10) {
++                Text(NSLocalizedString("Rebound Budget (Fenix)", comment: "Title for rebound budget experiment description"))
++                    .font(.headline)
++                    .padding(.bottom, 20)
++
++                Divider()
++
++                Text(NSLocalizedString("After a low, rescue carbs are usually not entered, so the climb back looks like an unexplained rise and Loop doses it. That insulin arrives after the rescue carbs are gone and can cause a second low.\n\nWith the Rebound Budget on, while glucose is climbing back after a low (below 70, or below 80 and falling) and no carbs were entered, automatic insulin above your scheduled basal is limited to what the climb itself needs, plus 1 U. It stops 3 hours after you are back above 80, or sooner if glucose rises 170 above the low or keeps climbing for 2.5 hours.\n\nIt only ever gives less automatic insulin. Manual boluses and your maximum bolus, maximum basal and suspend threshold are not changed.", comment: "Description of the Fenix rebound budget experiment."))
++                    .foregroundColor(.secondary)
++                Divider()
++
++                Toggle(NSLocalizedString("Enable Rebound Budget", comment: "Title for rebound budget toggle"), isOn: $isReboundBudgetEnabled)
++                    .padding(.top, 20)
++            }
++            .padding()
++        }
++        .navigationBarTitleDisplayMode(.inline)
++    }
+ }
+diff --git a/Loop/LoopCore/Managers/LoopAlgorithmSupport.swift b/Loop/LoopCore/Managers/LoopAlgorithmSupport.swift
+index 660dcc04..1f400ef9 100644
+--- a/Loop/LoopCore/Managers/LoopAlgorithmSupport.swift
++++ b/Loop/LoopCore/Managers/LoopAlgorithmSupport.swift
+@@ -509,6 +509,20 @@ public extension AlgorithmExperiment {
+                         parameters["multiplier"] = .number(slow.multiplier)
+                     }
+                     return AlgorithmExperiment(identifier: experiment.rawValue, parameters: parameters.isEmpty ? nil : .object(parameters))
++                case .reboundBudget:
++                    // Fenix: what the rebound budget did on this run, for Nightscout / the hub shadow.
++                    var parameters: [String: JSONValue] = ["version": .number(1)]
++                    if let rb = output?.reboundBudget {
++                        parameters["active"] = .bool(rb.active)
++                        parameters["phase"] = .string(rb.phase)
++                        if let v = rb.nadir { parameters["nadir"] = .number(v) }
++                        if let v = rb.highest { parameters["highest"] = .number(v) }
++                        if let v = rb.used { parameters["used"] = .number(v) }
++                        if let v = rb.withheld { parameters["withheld"] = .number(v) }
++                        if let v = rb.allowance { parameters["allowance"] = .number(v) }
++                        if let v = rb.uncappedBolus { parameters["uncappedBolus"] = .number(v) }
++                    }
++                    return AlgorithmExperiment(identifier: experiment.rawValue, parameters: .object(parameters))
+                 default:
+                     return AlgorithmExperiment(identifier: experiment.rawValue)
+                 }

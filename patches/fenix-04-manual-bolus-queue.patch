@@ -1,8 +1,5 @@
-Fenix: manual bolus queue behind Loop's automatic bolus (ROADMAP E), DEFAULT OFF. Delivery-time checks; 10-min expiry; one at a time.
-Loop 6990c67. Remove this file to remove the feature.
-
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index 185779a..ed36fd8 100644
+index 185779a3..e6fd9e87 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
 @@ -12,6 +12,8 @@ import LoopKit
@@ -33,7 +30,7 @@ index 185779a..ed36fd8 100644
      func saveGlucose(sample: LoopKit.NewGlucoseSample) async throws -> LoopKit.StoredGlucoseSample {
          let storedSamples = try await addGlucose([sample])
          return storedSamples.first!
-@@ -1256,3 +1263,395 @@ extension LoopDataManager: AutomationHistoryProvider {
+@@ -1256,3 +1263,372 @@ extension LoopDataManager: AutomationHistoryProvider {
          return automationHistory.toTimeline(from: start, to: end)
      }
  }
@@ -321,9 +318,15 @@ index 185779a..ed36fd8 100644
 +            finish(.expired(item))
 +            return
 +        }
-+        guard !pod.isBusy else { return }
++        guard !pod.isBusy, let checked = queue.item else { return }
 +
-+        let check = await deliveryCheck(for: queue.item?.units ?? 0)
++        var check = await deliveryCheck(for: checked.units)
++        // The check awaited the stores and the forecast: the user may have canceled or replaced the queued bolus,
++        // or Loop may have started another automatic bolus meanwhile. Only deliver the item the check was built for,
++        // with a pod snapshot taken now (review 2026-11-29).
++        guard !Task.isCancelled, isEnabled, queue.item == checked else { return }
++        check.pod = podSnapshot
++        guard !check.pod.isBusy else { return }
 +        finish(queue.stepWhenFree(now: Date(), check: check))
 +    }
 +
@@ -388,37 +391,8 @@ index 185779a..ed36fd8 100644
 +        return "\(formatter.string(from: NSNumber(value: value)) ?? String(value)) U"
 +    }
 +
-+    private static var topViewController: UIViewController? {
-+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
-+              var top = scene.windows.first(where: \.isKeyWindow)?.rootViewController else {
-+            return nil
-+        }
-+        while let presented = top.presentedViewController {
-+            top = presented
-+        }
-+        return top
-+    }
-+
-+    /// One-button notice over the top-most screen.
-+    static func inform(title: String, message: String) async {
-+        guard let presenter = topViewController else { return }
-+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in continuation.resume() })
-+            presenter.present(alert, animated: true)
-+        }
-+    }
-+
-+    /// Yes/No question over the top-most screen. No screen -> No.
-+    static func confirm(message: String) async -> Bool {
-+        guard let presenter = topViewController else { return false }
-+        return await withCheckedContinuation { continuation in
-+            let alert = UIAlertController(title: "Pod is busy", message: message, preferredStyle: .alert)
-+            alert.addAction(UIAlertAction(title: "No", style: .cancel) { _ in continuation.resume(returning: false) })
-+            alert.addAction(UIAlertAction(title: "Yes", style: .default) { _ in continuation.resume(returning: true) })
-+            presenter.present(alert, animated: true)
-+        }
-+    }
++    // UIKit alerts were removed (review 2026-11-29): every question and notice is a SwiftUI alert on the bolus
++    // screen, so "could not show it" can never turn into a silent No.
 +
 +    private static func notify(_ title: String, _ body: String) {
 +        let content = UNMutableNotificationContent()
@@ -430,7 +404,7 @@ index 185779a..ed36fd8 100644
 +    }
 +}
 diff --git a/Loop/Loop/View Controllers/StatusTableViewController.swift b/Loop/Loop/View Controllers/StatusTableViewController.swift
-index 9991db6..208a68d 100644
+index 9991db64..a28b4282 100644
 --- a/Loop/Loop/View Controllers/StatusTableViewController.swift	
 +++ b/Loop/Loop/View Controllers/StatusTableViewController.swift	
 @@ -209,6 +209,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
@@ -457,7 +431,7 @@ index 9991db6..208a68d 100644
          loopManager.$publishedMostRecentPumpDataDate
              .receive(on: DispatchQueue.main)
              .sink { [weak self] mostRecentPumpDataDate in
-@@ -779,6 +789,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -779,6 +796,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
          case pumpSuspended(resuming: Bool)
          case onboardingSuspended
          case recommendManualGlucoseEntry
@@ -466,7 +440,7 @@ index 9991db6..208a68d 100644
  
          var hasRow: Bool {
              switch self {
-@@ -818,6 +830,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -818,6 +837,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
              statusRowMode = .pumpSuspended(resuming: false)
          } else if case .resuming = basalDeliveryState {
              statusRowMode = .pumpSuspended(resuming: true)
@@ -476,7 +450,7 @@ index 9991db6..208a68d 100644
          } else if case .inProgress(let dose) = bolusState, bolusProgressReporter?.progress.isComplete == false {
              // the isComplete check should be tested on DIY
              statusRowMode = .bolusing(dose: dose)
-@@ -1187,6 +1202,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1187,6 +1209,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
                      let cell = tableView.dequeueReusableCell(withIdentifier: RecentGlucoseTableViewCell.className, for: indexPath) as! RecentGlucoseTableViewCell
                      cell.selectionStyle = .default
                      return cell
@@ -500,7 +474,7 @@ index 9991db6..208a68d 100644
                  }
              }
          }
-@@ -1379,6 +1411,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1379,6 +1418,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
                      onboardingManager.resume()
                  case .recommendManualGlucoseEntry:
                      presentBolusEntryView(enableManualGlucoseEntry: true)
@@ -512,7 +486,7 @@ index 9991db6..208a68d 100644
                      break
                  }
 diff --git a/Loop/Loop/View Models/BolusEntryViewModel.swift b/Loop/Loop/View Models/BolusEntryViewModel.swift
-index be4f9ac..b904974 100644
+index be4f9ac6..c8c25fe8 100644
 --- a/Loop/Loop/View Models/BolusEntryViewModel.swift	
 +++ b/Loop/Loop/View Models/BolusEntryViewModel.swift	
 @@ -52,6 +52,13 @@ protocol BolusEntryViewModelDelegate: AnyObject {
@@ -529,37 +503,86 @@ index be4f9ac..b904974 100644
  }
  
  @MainActor
-@@ -90,6 +97,11 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -66,6 +73,8 @@ final class BolusEntryViewModel: ObservableObject {
+         case manualGlucoseEntryOutOfAcceptableRange
+         case manualGlucoseEntryPersistenceFailure
+         case forecastInfo
++        case queueBolus           // Fenix: "Loop is delivering X U. Queue your Y U to go right after it?"
++        case queueNotQueued       // Fenix: the queue refused the bolus after Face ID; nothing was given
+     }
+ 
+     enum Notice: Equatable {
+@@ -90,6 +99,35 @@ final class BolusEntryViewModel: ObservableObject {
          }
      }
  
-+    /// Fenix: asks "Queue your X U to go right after it?" -- true for Yes. Shown over whatever is on screen.
-+    var queueConfirmationHandler: (String) async -> Bool = { message in
-+        await ManualBolusQueueController.confirm(message: message)
++    /// Fenix: asks "Queue your X U to go right after it?" on THIS screen (a SwiftUI alert, the way Loop shows its
++    /// other bolus-screen questions) and returns true for Queue, false for Cancel, nil when the question could not be
++    /// shown (another alert is up). Asked BEFORE Face ID: right after authentication the scene is not
++    /// foreground-active, so the old UIKit alert had nowhere to go and was read as "No" (build 26 dropped boluses
++    /// silently). Tests replace it.
++    lazy var queueConfirmationHandler: (String) async -> Bool? = { [unowned self] message in
++        await self.askQueueQuestion(message)
++    }
++    /// Fenix: text of the queue question (or the not-queued notice) while it is on screen.
++    @Published var queueQuestionMessage: String?
++    private var queueQuestionContinuation: CheckedContinuation<Bool?, Never>?
++
++    private func askQueueQuestion(_ message: String) async -> Bool? {
++        guard activeAlert == nil, queueQuestionContinuation == nil else { return nil }
++        return await withCheckedContinuation { continuation in
++            queueQuestionContinuation = continuation
++            queueQuestionMessage = message
++            activeAlert = .queueBolus
++        }
++    }
++
++    /// Fenix: called by the alert's buttons. Resumes the waiting question exactly once.
++    func answerQueueQuestion(_ queue: Bool) {
++        let continuation = queueQuestionContinuation
++        queueQuestionContinuation = nil
++        queueQuestionMessage = nil
++        continuation?.resume(returning: queue)
 +    }
 +
      // MARK: - State
  
      @Published var glucoseValues: [GlucoseValue] = [] // stored glucose values + manual glucose entry
-@@ -400,6 +412,35 @@ final class BolusEntryViewModel: ObservableObject {
-         let now = self.now()
-         await delegate.storeManualBolusDosingDecision(dosingDecision, withDate: now)
+@@ -354,6 +392,28 @@ final class BolusEntryViewModel: ObservableObject {
+             }
+         }
  
-+        // Fenix: manual bolus queue (setting default off). Only when the pod is busy with Loop's automatic bolus.
++        // Fenix: manual bolus queue (setting default off). Ask BEFORE authenticating, while this screen is up, and
++        // only when the pod is busy with Loop's automatic bolus. Couldn't ask -> stock behaviour, never a silent No.
++        var queueThisBolus = false
 +        if amountToDeliver > 0, let queue = delegate.manualBolusQueue {
 +            if let waiting = queue.queued {
 +                // One queued bolus at a time, and no second manual bolus on top of a queued one.
-+                await ManualBolusQueueController.inform(title: "Bolus already queued", message: "\(formatBolusAmount(waiting.units)) U is already queued. Nothing more was given. Cancel the queued bolus on the status screen first.")
-+                return true
++                // Shown on this screen (SwiftUI), like .queueNotQueued, so it can never be lost (review 2026-11-29).
++                queueQuestionMessage = "\(formatBolusAmount(waiting.units)) U is already queued. Nothing more was given. Cancel the queued bolus on the status screen first."
++                presentAlert(.queueNotQueued)
++                return false
 +            }
 +            let busy = queue.automaticDeliveryInProgress()
 +            if busy.busy {
 +                let running = busy.units.map { "Loop is delivering \(formatBolusAmount($0)) U right now." } ?? "Loop is starting an automatic bolus right now."
-+                let message = "\(running) Queue your \(amountToDeliverString) U to go right after it?"
-+                guard await queueConfirmationHandler(message) else {
-+                    // No: nothing is given (stock would cancel Loop's bolus and send this one).
-+                    return true
++                switch await queueConfirmationHandler("\(running) Queue your \(amountToDeliverString) U to go right after it?") {
++                case .some(true): queueThisBolus = true
++                case .some(false): return false      // Cancel: nothing saved or given; the bolus screen stays open
++                case .none: break                    // could not ask: stock path (Loop cancels its bolus, sends this one)
 +                }
++            }
++        }
++
+         // Authenticate the bolus before saving anything
+         if amountToDeliver > 0 {
+             let message = String(format: NSLocalizedString("Authenticate to Bolus %@ Units", comment: "The message displayed during a device authentication prompt for bolus specification"), amountToDeliverString)
+@@ -400,6 +460,23 @@ final class BolusEntryViewModel: ObservableObject {
+         let now = self.now()
+         await delegate.storeManualBolusDosingDecision(dosingDecision, withDate: now)
+ 
++        // Fenix: the user chose Queue before authenticating.
++        if queueThisBolus, let queue = delegate.manualBolusQueue {
 +                do {
 +                    savedPreMealOverride = nil
 +                    try queue.enqueue(units: amountToDeliver, decisionId: dosingDecision.id, activationType: activationType)
@@ -568,17 +591,39 @@ index be4f9ac..b904974 100644
 +                    // The pod finished while the question was up: give it now, the normal way (below).
 +                } catch {
 +                    log.error("Could not queue bolus: %{public}@", String(describing: error))
-+                    await ManualBolusQueueController.inform(title: "Not queued", message: "Your \(amountToDeliverString) U was not queued (\(error)). Nothing was given.")
-+                    return true
++                    // Shown on this screen (SwiftUI) so it is never lost after Face ID; the screen stays open.
++                    queueQuestionMessage = "Your \(amountToDeliverString) U was not queued (\(error)). Nothing was given."
++                    presentAlert(.queueNotQueued)
++                    return false
 +                }
-+            }
 +        }
 +
          if amountToDeliver > 0 {
              savedPreMealOverride = nil
              do {
+diff --git a/Loop/Loop/Views/BolusEntryView.swift b/Loop/Loop/Views/BolusEntryView.swift
+index 0f976a59..833a322a 100644
+--- a/Loop/Loop/Views/BolusEntryView.swift
++++ b/Loop/Loop/Views/BolusEntryView.swift
+@@ -471,6 +471,16 @@ struct BolusEntryView: View {
+                 title: Text("Unable to Save Manual Glucose Entry", comment: "Alert title for a manual glucose entry persistence error"),
+                 message: Text("An error occurred while trying to save your manual glucose entry.", comment: "Alert message for a manual glucose entry persistence error")
+             )
++        case .queueBolus:
++            // Fenix: manual bolus queue question (asked before Face ID). Both buttons answer it exactly once.
++            return SwiftUI.Alert(
++                title: Text("Pod is busy"),
++                message: Text(viewModel.queueQuestionMessage ?? ""),
++                primaryButton: .default(Text("Queue it"), action: { viewModel.answerQueueQuestion(true) }),
++                secondaryButton: .cancel(Text("Cancel"), action: { viewModel.answerQueueQuestion(false) })
++            )
++        case .queueNotQueued:
++            return SwiftUI.Alert(title: Text("Not queued"), message: Text(viewModel.queueQuestionMessage ?? "Nothing was given."))
+         case .forecastInfo:
+             return SwiftUI.Alert(
+                 title: Text("Forecasted Glucose", comment: "Title for forecast explanation modal on bolus view"),
 diff --git a/Loop/Loop/Views/SettingsView.swift b/Loop/Loop/Views/SettingsView.swift
-index 0d0e1ac..ea9e723 100644
+index 0d0e1ac8..ea9e723a 100644
 --- a/Loop/Loop/Views/SettingsView.swift
 +++ b/Loop/Loop/Views/SettingsView.swift
 @@ -63,6 +63,8 @@ struct SettingsView: View {
@@ -615,7 +660,7 @@ index 0d0e1ac..ea9e723 100644
          Section(header: SectionHeader(label: NSLocalizedString("Dosing Strategy", comment: "The title of the Dosing Strategy section in settings"))) {
              
 diff --git a/Loop/LoopTests/Managers/LoopDataManagerTests.swift b/Loop/LoopTests/Managers/LoopDataManagerTests.swift
-index 075aeca..8b8b5c5 100644
+index 075aeca9..8b8b5c56 100644
 --- a/Loop/LoopTests/Managers/LoopDataManagerTests.swift
 +++ b/Loop/LoopTests/Managers/LoopDataManagerTests.swift
 @@ -795,3 +795,122 @@ extension StoredCarbEntry {

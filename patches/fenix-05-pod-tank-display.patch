@@ -1,0 +1,137 @@
+Fenix: pod tank estimate on the pump HUD above the 50 U reporting threshold. DISPLAY ONLY (no dosing input changes).
+Shows "~N U" = 200 U (Pod.reservoirCapacity; Jeff fills every pod to 200) minus the pod-reported total delivery.
+pumpManager.reservoirLevel, which feeds DoseStore reservoir values, is untouched. Tests: OmniTests/FenixReservoirEstimateTests (4), OmniTests 222 pass.
+Jeff asked 2026-11-23 05:43 CT; ships in the next fixes build (05:46).
+
+diff --git a/OmnipodKit/OmniTests/FenixReservoirEstimateTests.swift b/OmnipodKit/OmniTests/FenixReservoirEstimateTests.swift
+new file mode 100644
+index 0000000..d1d4bdd
+--- /dev/null
++++ b/OmnipodKit/OmniTests/FenixReservoirEstimateTests.swift
+@@ -0,0 +1,38 @@
++//
++//  FenixReservoirEstimateTests.swift
++//  OmniTests
++//
++//  Fenix: the pump HUD shows an estimated pod reservoir above the pod 50 U reporting threshold (display only).
++//
++
++import XCTest
++@testable import OmnipodKit
++
++final class FenixReservoirEstimateTests: XCTestCase {
++    private let date = Date(timeIntervalSince1970: 1_800_000_000)
++
++    func testAboveThresholdWithEstimateShowsEstimate() {
++        let view = OmniReservoirView.instantiate()
++        view.update(level: .aboveThreshold, at: date, reservoirLevelHighlightState: .normal, estimatedRemaining: 142.4)
++        XCTAssertTrue(view.accessibilityValue?.hasPrefix("About 142 units") ?? false, view.accessibilityValue ?? "nil")
++    }
++
++    func testAboveThresholdWithoutEstimateKeepsStockText() {
++        let view = OmniReservoirView.instantiate()
++        view.update(level: .aboveThreshold, at: date, reservoirLevelHighlightState: .normal)
++        XCTAssertTrue(view.accessibilityValue?.hasPrefix("Greater than 50 units") ?? false, view.accessibilityValue ?? "nil")
++    }
++
++    func testEstimateAtOrBelowThresholdIsIgnored() {
++        // A stale estimate must never override the "50+" display; below 50 the pod reports the real value.
++        let view = OmniReservoirView.instantiate()
++        view.update(level: .aboveThreshold, at: date, reservoirLevelHighlightState: .normal, estimatedRemaining: 40)
++        XCTAssertTrue(view.accessibilityValue?.hasPrefix("Greater than 50 units") ?? false, view.accessibilityValue ?? "nil")
++    }
++
++    func testValidReadingWinsOverEstimate() {
++        let view = OmniReservoirView.instantiate()
++        view.update(level: .valid(30), at: date, reservoirLevelHighlightState: .normal, estimatedRemaining: 150)
++        XCTAssertTrue(view.accessibilityValue?.hasPrefix("30 units") ?? false, view.accessibilityValue ?? "nil")
++    }
++}
+diff --git a/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift b/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
+index 1900a5a..fff1f1d 100644
+--- a/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
++++ b/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
+@@ -8,6 +8,7 @@
+ //
+ 
+ import UIKit
++import HealthKit
+ import SwiftUI
+ import LoopKit
+ import LoopKitUI
+@@ -80,6 +81,10 @@ internal class OmniHUDProvider: NSObject, HUDProvider {
+             rawValue["reservoirLevelHighlightState"] = reservoirLevelHighlightState.rawValue
+         }
+ 
++        if let estimate = estimatedRemaining {
++            rawValue["estimatedRemaining"] = estimate
++        }
++
+         return rawValue
+     }
+ 
+@@ -97,7 +102,8 @@ internal class OmniHUDProvider: NSObject, HUDProvider {
+ 
+         if let lastStatusDate = rawValue["lastStatusDate"] as? Date {
+             reservoirView = OmniReservoirView.instantiate()
+-            reservoirView!.update(level: reservoirLevel, at: lastStatusDate, reservoirLevelHighlightState: reservoirLevelHighlightState)
++            reservoirView!.update(level: reservoirLevel, at: lastStatusDate, reservoirLevelHighlightState: reservoirLevelHighlightState,
++                                  estimatedRemaining: rawValue["estimatedRemaining"] as? Double)
+         } else {
+             reservoirView = nil
+         }
+@@ -121,7 +127,15 @@ internal class OmniHUDProvider: NSObject, HUDProvider {
+             return
+         }
+             
+-        reservoirView.update(level: pumpManager.reservoirLevel, at: lastStatusDate, reservoirLevelHighlightState: reservoirLevelHighlightState)
++        reservoirView.update(level: pumpManager.reservoirLevel, at: lastStatusDate, reservoirLevelHighlightState: reservoirLevelHighlightState,
++                             estimatedRemaining: estimatedRemaining)
++    }
++
++    /// Fenix (display only): units left in the pod, estimated as reservoir capacity (200 U, Jeff fills every pod to 200)
++    /// minus the pod-reported total delivery since activation. Only for the HUD label; Loop's dose math never sees it.
++    private var estimatedRemaining: Double? {
++        guard let delivered = pumpManager.podTotalDelivery?.doubleValue(for: .internationalUnit()) else { return nil }
++        return max(0, Pod.reservoirCapacity - delivered)
+     }
+ }
+ 
+diff --git a/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift b/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
+index e3f0ec0..17921f0 100644
+--- a/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
++++ b/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
+@@ -39,6 +39,7 @@ final class OmniReservoirView: LevelHUDView, NibLoadable {
+     }
+ 
+     private var reservoirLevel: ReservoirLevel?
++    private var estimatedRemaining: Double?
+     private var lastUpdateDate: Date?
+     private var reservoirLevelHighlightState = ReservoirLevelHighlightState.normal
+ 
+@@ -91,6 +92,14 @@ final class OmniReservoirView: LevelHUDView, NibLoadable {
+                     volumeLabel.text = String(format: LocalizedString("%@+ U", comment: "Format string for reservoir volume when above maximum reading. (1: The maximum reading)"), units)
+                     accessibilityValue = String(format: LocalizedString("Greater than %1$@ units remaining at %2$@", comment: "Accessibility format string for (1: localized volume)(2: time)"), units, time)
+                 }
++                // Fenix (display only): above the pod's 50 U reporting threshold, show an estimate of what is left
++                // (reservoir capacity minus the pod-reported total delivery). Shown with "~"; never passed to dosing.
++                if let estimate = estimatedRemaining, estimate > Pod.maximumReservoirReading,
++                   let units = numberFormatter.string(from: estimate) {
++                    volumeLabel.isHidden = false
++                    volumeLabel.text = "~" + String(format: LocalizedString("%@U", comment: "Format string for reservoir volume. (1: The localized volume)"), units)
++                    accessibilityValue = String(format: LocalizedString("About %1$@ units remaining at %2$@", comment: "Accessibility format string for an estimated reservoir volume (1: localized volume)(2: time)"), units, time)
++                }
+             case .valid(let value):
+                 level = reservoirLevel.percentage
+                 volumeLabel.isHidden = false
+@@ -119,8 +128,9 @@ final class OmniReservoirView: LevelHUDView, NibLoadable {
+         })
+     }
+     
+-    func update(level: ReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState) {
++    func update(level: ReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState, estimatedRemaining: Double? = nil) {
+         self.reservoirLevel = level
++        self.estimatedRemaining = estimatedRemaining
+         self.lastUpdateDate = date
+         self.reservoirLevelHighlightState = reservoirLevelHighlightState
+         updateViews()

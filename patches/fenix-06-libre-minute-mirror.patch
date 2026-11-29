@@ -1,0 +1,754 @@
+diff --git a/LibreLoop/LibreLoop.xcodeproj/project.pbxproj b/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
+index 3b53507..98188e6 100644
+--- a/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
++++ b/LibreLoop/LibreLoop.xcodeproj/project.pbxproj
+@@ -17,6 +17,7 @@
+ 		3C1A012DB4C03B3D5E7FC8E1 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2509954985674E6150F6C160 /* LoopKit.framework */; };
+ 		480A61199A45DDB3E720142F /* LibreLoopFileLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E8AE34FEA36566EC00522CD /* LibreLoopFileLogger.swift */; };
+ 		494A4A08D88044AB93F3E304 /* LibreLoopCGMManagerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */; };
++		EAB4F9E6717744D7AA8C6F88 /* LibreLoopMinuteMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */; };
+ 		4FB7B50EA51A5EAADEAD28A4 /* LibreLoopCGMManager+Observers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */; };
+ 		5FD2DEE062A70E7BC5ABAB10 /* LibreLoopSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DC2CFAC1896058703D91850 /* LibreLoopSettingsView.swift */; };
+ 		64A1E04868E3B88A24D86CA7 /* LibreLoop.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B556C4EB4504CA4CFCF51EA2 /* LibreLoop.framework */; };
+@@ -44,6 +45,7 @@
+ 		A1B2C3D4E5F6A7B8C9D0E102 /* LibreLoopRuntimeTables.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6A7B8C9D0E101 /* LibreLoopRuntimeTables.swift */; };
+ 		5A1B3C5D7E9F0A2B4C6D8E02 /* LibreLoopSimulator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B3C5D7E9F0A2B4C6D8E01 /* LibreLoopSimulator.swift */; };
+ 		B04E3C5ED32E80EEC213D178 /* LibreLoopPairingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 693CAA1DD7F8B8662B3ED42B /* LibreLoopPairingService.swift */; };
++		DA0926F3D7094549A70C0764 /* LibreLoopMinuteMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */; };
+ 		B793A348DB4300FC386AF780 /* LibreLoopCGMManagerStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */; };
+ 		B87069E2100DD9DD3B3B897D /* LibreLoopPairingProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 659E4212E046544D5827E2D1 /* LibreLoopPairingProgressView.swift */; };
+ 		B9482FD22ADA801566F0AB64 /* LibreLoopUICoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B220641ECD99902008FAC25 /* LibreLoopUICoordinator.swift */; };
+@@ -131,10 +133,12 @@
+ 		5A1B3C5D7E9F0A2B4C6D8E01 /* LibreLoopSimulator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopSimulator.swift; sourceTree = "<group>"; };
+ 		693CAA1DD7F8B8662B3ED42B /* LibreLoopPairingService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopPairingService.swift; sourceTree = "<group>"; };
+ 		6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "LibreLoopCGMManager+Observers.swift"; sourceTree = "<group>"; };
++		C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopMinuteMirror.swift; sourceTree = "<group>"; };
+ 		6D0763A875B13A9543390BC5 /* LibreLoopSensorLifecycle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopSensorLifecycle.swift; sourceTree = "<group>"; };
+ 		AAEC520175B13A9543390BC5 /* LibreLoopExpiryAlerts.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopExpiryAlerts.swift; sourceTree = "<group>"; };
+ 		89D578B09FC33C4D5080785A /* LibreLoopApplyHelpPagerView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopApplyHelpPagerView.swift; sourceTree = "<group>"; };
+ 		8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCGMManagerStateTests.swift; sourceTree = "<group>"; };
++		8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopMinuteMirrorTests.swift; sourceTree = "<group>"; };
+ 		8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopCGMManagerState.swift; sourceTree = "<group>"; };
+ 		A1B2C3D4E5F6A7B8C9D0E103 /* LibreLoopRuntimeTablesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopRuntimeTablesView.swift; sourceTree = "<group>"; };
+ 		92A9E11E7F5AC7116C0961CC /* LibreLoopApplySensorView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LibreLoopApplySensorView.swift; sourceTree = "<group>"; };
+@@ -315,6 +319,7 @@
+ 			isa = PBXGroup;
+ 			children = (
+ 				8E9D5D87695F004FCFDA5075 /* LibreLoopCGMManagerStateTests.swift */,
++				8A2183B2EBD844D9A341C077 /* LibreLoopMinuteMirrorTests.swift */,
+ 			);
+ 			name = LibreLoopTests;
+ 			path = LibreLoopTests;
+@@ -334,6 +339,7 @@
+ 			isa = PBXGroup;
+ 			children = (
+ 				6A64C620E258CF55CE0B0E11 /* LibreLoopCGMManager+Observers.swift */,
++				C98ADAD4B02B46EF84ACB6EA /* LibreLoopMinuteMirror.swift */,
+ 				EC72E7DAB11D3AC7CA1A10BB /* LibreLoopCGMManager.swift */,
+ 				8F8206F06769ED487520AF80 /* LibreLoopCGMManagerState.swift */,
+ 			);
+@@ -601,6 +607,7 @@
+ 				9EA06DA3CC2040D9F12F3837 /* HKUnit.swift in Sources */,
+ 				480A61199A45DDB3E720142F /* LibreLoopFileLogger.swift in Sources */,
+ 				4FB7B50EA51A5EAADEAD28A4 /* LibreLoopCGMManager+Observers.swift in Sources */,
++				EAB4F9E6717744D7AA8C6F88 /* LibreLoopMinuteMirror.swift in Sources */,
+ 				D6871631EBD1E5B6B4982BC8 /* LibreLoopCGMManager.swift in Sources */,
+ 				494A4A08D88044AB93F3E304 /* LibreLoopCGMManagerState.swift in Sources */,
+ 				CA573D22716D6ABB91DDD809 /* LibreLoopCGMManager+Pairing.swift in Sources */,
+@@ -641,6 +648,7 @@
+ 			buildActionMask = 2147483647;
+ 			files = (
+ 				B793A348DB4300FC386AF780 /* LibreLoopCGMManagerStateTests.swift in Sources */,
++				DA0926F3D7094549A70C0764 /* LibreLoopMinuteMirrorTests.swift in Sources */,
+ 			);
+ 			runOnlyForDeploymentPostprocessing = 0;
+ 		};
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+index 9777330..82a7282 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+@@ -317,6 +317,7 @@ public final class LibreLoopCGMManager: CGMManager {
+         let known = Set(recentSamples.map(\.lifeCount))
+         let added = samples.filter { !known.contains($0.lifeCount) }
+         guard !added.isEmpty else { return }
++        added.forEach(mirrorReading)   // Fenix: backfill is marked forwarded, so the mirror skips it (Loop uploads it)
+         recentSamples = Array((recentSamples + added).sorted { $0.lifeCount > $1.lifeCount }.prefix(Self.recentSamplesCap))
+         var updated = state
+         updated.recentSamples = Array(recentSamples.prefix(LibreLoopCGMManagerState.recentSamplesPersistenceCap))
+@@ -341,6 +342,9 @@ public final class LibreLoopCGMManager: CGMManager {
+             forwardedForDosingFromCheckBG: forwardedForDosingFromCheckBG
+         )
+         recentSamples[idx] = updatedSample
++        // Fenix: every realtime reading reaches this point exactly once with its final outcome (forwarded,
++        // throttled or dropped for a sensor fault) -> copy it to Nightscout. Data only; Loop already has its sample.
++        mirrorReading(updatedSample)
+         var updated = state
+         if state.latestSample?.lifeCount == lifeCount {
+             updated.latestSample = updatedSample
+@@ -423,6 +427,34 @@ public final class LibreLoopCGMManager: CGMManager {
+         llog("dose from check-BG readings: \(enabled ? "ON" : "OFF")")
+     }
+ 
++    // MARK: - Fenix minute mirror (2026-11-29)
++
++    /// Copies readings Loop did not receive to Nightscout as ordinary `sgv` entries (device "LibreLoop-minute").
++    /// See LibreLoopMinuteMirror. A `let`, not `lazy`: readings arrive off the main thread while the settings screen
++    /// reads it on the main thread, and a lazy property is not thread-safe (review 2026-11-29). Creating it does no I/O.
++    public let minuteMirror = LibreLoopMinuteMirror(log: { llog($0) })
++
++    func mirrorReading(_ sample: LibreLoopGlucoseSample) {
++        guard state.minuteMirrorEnabled else { return }
++        // A reading the sensor flagged as faulty is kept off Loop; keep it off Nightscout too, where alarms and
++        // followers would treat it as real glucose (review 2026-11-29).
++        guard !sample.hasBlockingIssue else { return }
++        minuteMirror.enqueue(.init(sample: sample, serial: state.sensorSerial ?? "unknown"),
++                             enabled: true, baseURL: state.minuteMirrorURL)
++    }
++
++    /// Settings: on/off and the Nightscout base URL (e.g. https://host:8443). The API secret is set separately with
++    /// `LibreLoopMinuteMirror.storeAPISecret` (Keychain). Takes effect from the next reading.
++    public func setMinuteMirror(enabled: Bool, url: String?) {
++        var updated = state
++        updated.minuteMirrorEnabled = enabled
++        let trimmed = url?.trimmingCharacters(in: .whitespacesAndNewlines)
++        updated.minuteMirrorURL = (trimmed?.isEmpty ?? true) ? nil : trimmed
++        setState(updated)
++        llog("minute mirror: \(enabled ? "ON" : "OFF")")
++        minuteMirror.kick(enabled: enabled, baseURL: updated.minuteMirrorURL)
++    }
++
+     public let isOnboarded = true
+ 
+     public var appURL: URL? { nil }
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+index e276e97..9923e72 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+@@ -57,6 +57,10 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+     /// `LibreLoopCheckBGDosingPolicy`. Kept across sensor changes (it is a
+     /// setting, not sensor state); missing in rawState = off.
+     public var doseFromCheckBGReadings: Bool = false
++    /// Fenix (2026-11-29): put every reading in Nightscout (the ones Loop skipped, as device LibreLoop-minute;
++    /// data only, never affects what Loop gets). Default OFF; missing in rawState = off. The API secret lives in the Keychain, not here.
++    public var minuteMirrorEnabled: Bool = false
++    public var minuteMirrorURL: String?
+ 
+     public var checkBGDosingPolicy: LibreLoopCheckBGDosingPolicy {
+         LibreLoopCheckBGDosingPolicy(doseFromCheckBGReadings: doseFromCheckBGReadings)
+@@ -150,6 +154,8 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         self.latestForwardedToLoopAt = rawValue["latestForwardedToLoopAt"] as? Date
+         self.experimentalMinuteByMinuteForwarding = rawValue["experimentalMinuteByMinuteForwarding"] as? Bool ?? false
+         self.doseFromCheckBGReadings = rawValue["doseFromCheckBGReadings"] as? Bool ?? false
++        self.minuteMirrorEnabled = rawValue["minuteMirrorEnabled"] as? Bool ?? false
++        self.minuteMirrorURL = rawValue["minuteMirrorURL"] as? String
+         self.wearDurationMinutes = rawValue["wearDurationMinutes"] as? Int
+         self.warmupDurationMinutes = rawValue["warmupDurationMinutes"] as? Int
+         self.generation = (rawValue["generation"] as? Int).map { UInt16(clamping: $0) }
+@@ -187,6 +193,10 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         if doseFromCheckBGReadings {
+             raw["doseFromCheckBGReadings"] = true
+         }
++        if minuteMirrorEnabled {
++            raw["minuteMirrorEnabled"] = true
++        }
++        raw["minuteMirrorURL"] = minuteMirrorURL
+         raw["wearDurationMinutes"] = wearDurationMinutes
+         raw["warmupDurationMinutes"] = warmupDurationMinutes
+         raw["generation"] = generation.map { Int($0) }
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+new file mode 100644
+index 0000000..a11bef7
+--- /dev/null
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+@@ -0,0 +1,305 @@
++import Foundation
++import CryptoKit
++import Security
++
++/// Fenix (2026-11-29): copies EVERY reading LibreLoop receives to Nightscout, so the hub has the sensor's full
++/// ~1/min stream for analysis. That includes the 4 of every 5 realtime readings the forward throttle holds back,
++/// readings the sensor flags with a fault, and historical/clinical backfill.
++///
++/// Data only. It never changes what is forwarded to Loop, and Loop never reads Nightscout glucose back:
++/// - Jeff 2026-11-29: "why wouldn't they just go into Nightscout ... and mark the one Loop sees". Entries are normal
++///   Nightscout glucose readings (`type: "sgv"`) so the chart shows the full minute stream.
++/// - The reading Loop used is the one Loop itself already uploads (device = Loop's). The mirror sends only the
++///   readings Loop did NOT get (throttled, sensor-fault, not-forwarded backfill) with device "LibreLoop-minute",
++///   so a minute is never in Nightscout twice and the mirror never overwrites Loop's own entry (Nightscout
++///   de-duplicates on time + type). `forwardedToLoop` is in every record for clarity.
++/// - nothing here runs on the forwarding path except a cheap enqueue; the network send happens on this type's
++///   own queue and can never block or fail a reading.
++///
++/// Off by default. Readings wait in a small file queue (Application Support/LibreLoop/minute-mirror-queue.json,
++/// newest `maxQueued` kept) and go out in batches at most every `minSendInterval`; a failed send backs off
++/// (1, 2, 4 ... 15 min) and keeps the readings for the next try. The Nightscout API secret is stored in the
++/// Keychain as its SHA-1 (what Nightscout's `api-secret` header takes), never in rawState, so it is not in a
++/// Loop Report.
++public final class LibreLoopMinuteMirror {
++
++    public struct Record: Codable, Equatable {
++        public var type: String = "sgv"
++        public var device: String = "LibreLoop-minute"
++        public var date: Int64            // ms since 1970 (Nightscout convention)
++        public var dateString: String     // ISO 8601
++        public var sgv: Int               // Nightscout glucose field (whole mg/dL)
++        public var direction: String      // Nightscout trend arrow name
++        public var mgdl: Double           // unrounded value
++        public var lifeCount: Int
++        public var serial: String
++        public var source: String         // realtime | historical | clinical
++        public var trendRate: Double?     // sensor rate of change, mg/dL/min
++        public var actionable: Bool
++        public var blocking: Bool
++        public var forwarded: Bool
++        public var forwardedToLoop: Bool
++        public var skip: String?
++        public var condition: String?     // belowRange | aboveRange
++        public var temperatureRaw: Int
++
++        public init(sample: LibreLoopGlucoseSample, serial: String) {
++            date = Int64((sample.date.timeIntervalSince1970 * 1000).rounded())
++            dateString = Self.iso.string(from: sample.date)
++            mgdl = sample.valueMgDL
++            sgv = Int(sample.valueMgDL.rounded())
++            switch sample.trend {
++            case .fallingQuickly: direction = "DoubleDown"
++            case .falling: direction = "SingleDown"
++            case .stable: direction = "Flat"
++            case .rising: direction = "SingleUp"
++            case .risingQuickly: direction = "DoubleUp"
++            case .notDetermined: direction = "NONE"
++            }
++            lifeCount = Int(sample.lifeCount)
++            self.serial = serial
++            switch sample.source {
++            case .realtime: source = "realtime"
++            case .historicalBackfill: source = "historical"
++            case .clinicalBackfill: source = "clinical"
++            }
++            trendRate = sample.rateOfChangeMgDLPerMinute
++            actionable = sample.isActionable
++            blocking = sample.hasBlockingIssue
++            forwarded = sample.wasForwarded
++            forwardedToLoop = sample.wasForwarded
++            skip = sample.forwardSkipReason
++            switch sample.condition {
++            case .belowRange?: condition = "belowRange"
++            case .aboveRange?: condition = "aboveRange"
++            case nil: condition = nil
++            }
++            temperatureRaw = Int(sample.sensorTemperatureRaw)
++        }
++
++        /// Same reading from the same sensor = same record (a realtime reading and its forwarding outcome, or a
++        /// re-sent backfill page, must not be queued twice).
++        var key: String { "\(serial)-\(lifeCount)-\(source)" }
++
++        static let iso: ISO8601DateFormatter = {
++            let f = ISO8601DateFormatter()
++            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
++            return f
++        }()
++    }
++
++    public struct Status: Equatable {
++        public var queued: Int = 0
++        public var lastSentAt: Date?
++        public var lastSentCount: Int = 0
++        public var lastError: String?
++
++        public init() {}
++    }
++
++    // MARK: tunables
++    static let maxQueued = 4 * 24 * 60          // 4 days of minute readings
++    static let maxBatch = 300
++    static let minSendInterval: TimeInterval = 4 * 60
++    static let maxBackoff: TimeInterval = 15 * 60
++    static let keychainService = "com.fenix.libreloop.minutemirror"
++    static let keychainAccount = "nightscout-api-secret-sha1"
++
++    // MARK: state (only touched on `queue`)
++    private let queue = DispatchQueue(label: "com.fenix.libreloop.minutemirror")
++    private var pending: [Record] = []
++    private var pendingKeys = Set<String>()
++    private var inFlight = false
++    private var nextAttemptAt = Date.distantPast
++    private var backoff: TimeInterval = 60
++    private var status = Status()
++    private var loaded = false
++    private let fileURL: URL?
++    private let session: URLSession
++    private let now: () -> Date
++    private let log: (String) -> Void
++    /// Called on the main queue whenever `status` changes (for the settings screen). Only touched on `queue`.
++    private var onStatusChange: ((Status) -> Void)?
++
++    /// Sets the status callback on the mirror queue (it is read there), so the settings screen and a reading
++    /// arriving at the same time never race on it (review 2026-11-29).
++    public func setOnStatusChange(_ callback: ((Status) -> Void)?) {
++        queue.async { self.onStatusChange = callback }
++    }
++
++    public init(fileURL: URL? = LibreLoopMinuteMirror.defaultFileURL(),
++                session: URLSession = LibreLoopMinuteMirror.makeSession(),
++                now: @escaping () -> Date = Date.init,
++                log: @escaping (String) -> Void = { _ in }) {
++        self.fileURL = fileURL
++        self.session = session
++        self.now = now
++        self.log = log
++    }
++
++    public static func defaultFileURL() -> URL? {
++        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
++        return dir.appendingPathComponent("LibreLoop", isDirectory: true).appendingPathComponent("minute-mirror-queue.json")
++    }
++
++    public static func makeSession() -> URLSession {
++        let c = URLSessionConfiguration.ephemeral
++        c.timeoutIntervalForRequest = 20
++        c.timeoutIntervalForResource = 40
++        c.waitsForConnectivity = false
++        return URLSession(configuration: c)
++    }
++
++    // MARK: public API
++
++    /// Queue one reading and send if due. `baseURL` nil/empty or no stored secret = queue only (nothing is lost
++    /// while the user finishes setup). Safe to call from any thread.
++    public func enqueue(_ record: Record, enabled: Bool, baseURL: String?) {
++        guard enabled else { return }
++        // Loop uploads the readings it received itself; sending them again would duplicate (or overwrite) its entry.
++        guard !record.forwardedToLoop else { return }
++        queue.async {
++            self.loadIfNeeded()
++            if self.pendingKeys.contains(record.key) {
++                // the forwarding outcome arrives after the reading itself: replace the queued copy so the hub
++                // gets the final forwarded/skip flags
++                if let i = self.pending.firstIndex(where: { $0.key == record.key }) { self.pending[i] = record }
++            } else {
++                self.pending.append(record)
++                self.pendingKeys.insert(record.key)
++                if self.pending.count > Self.maxQueued {
++                    let drop = self.pending.count - Self.maxQueued
++                    for r in self.pending.prefix(drop) { self.pendingKeys.remove(r.key) }
++                    self.pending.removeFirst(drop)
++                }
++            }
++            self.persist()
++            self.publish()
++            self.sendIfDue(baseURL: baseURL)
++        }
++    }
++
++    /// Try a send now if one is due (e.g. after settings change). Safe to call from any thread.
++    public func kick(enabled: Bool, baseURL: String?) {
++        guard enabled else { return }
++        queue.async {
++            self.loadIfNeeded()
++            self.nextAttemptAt = .distantPast
++            self.sendIfDue(baseURL: baseURL)
++        }
++    }
++
++    public var currentStatus: Status { queue.sync { status } }
++
++    // MARK: Keychain (secret stored as SHA-1 hex, the value of Nightscout's api-secret header)
++
++    public static func storeAPISecret(_ secret: String) {
++        let hash = Insecure.SHA1.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
++        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
++                                   kSecAttrService as String: keychainService,
++                                   kSecAttrAccount as String: keychainAccount]
++        SecItemDelete(base as CFDictionary)
++        guard !secret.isEmpty else { return }
++        var add = base
++        add[kSecValueData as String] = Data(hash.utf8)
++        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
++        SecItemAdd(add as CFDictionary, nil)
++    }
++
++    public static func hasAPISecret() -> Bool { storedSecretHash() != nil }
++
++    static func storedSecretHash() -> String? {
++        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
++                                kSecAttrService as String: keychainService,
++                                kSecAttrAccount as String: keychainAccount,
++                                kSecReturnData as String: true,
++                                kSecMatchLimit as String: kSecMatchLimitOne]
++        var out: AnyObject?
++        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
++        return String(data: d, encoding: .utf8)
++    }
++
++    // MARK: internals (on `queue`)
++
++    /// For tests: the secret hash to send; production reads the Keychain.
++    var secretHashProvider: () -> String? = { LibreLoopMinuteMirror.storedSecretHash() }
++
++    private func sendIfDue(baseURL: String?) {
++        guard !inFlight, !pending.isEmpty, now() >= nextAttemptAt else { return }
++        guard let base = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty,
++              let url = URL(string: base.hasSuffix("/") ? base + "api/v1/entries" : base + "/api/v1/entries"),
++              url.scheme == "https" else {
++            // https only: the request carries the API secret hash (review 2026-11-29).
++            setError("Nightscout URL not set (https:// only)")
++            return
++        }
++        guard let secret = secretHashProvider(), !secret.isEmpty else {
++            setError("Nightscout API secret not set")
++            return
++        }
++        let batch = Array(pending.prefix(Self.maxBatch))
++        guard let body = try? JSONEncoder().encode(batch) else { return }
++        var req = URLRequest(url: url)
++        req.httpMethod = "POST"
++        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
++        req.setValue(secret, forHTTPHeaderField: "api-secret")
++        req.httpBody = body
++        inFlight = true
++        session.dataTask(with: req) { [weak self] _, resp, err in
++            guard let self else { return }
++            self.queue.async {
++                self.inFlight = false
++                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
++                if err == nil, (200..<300).contains(code) {
++                    let sent = Set(batch.map(\.key))
++                    self.pending.removeAll { sent.contains($0.key) && batch.contains($0) }
++                    self.pendingKeys = Set(self.pending.map(\.key))
++                    self.backoff = 60
++                    self.nextAttemptAt = self.now().addingTimeInterval(self.pending.count > 0 ? 5 : Self.minSendInterval)
++                    self.status.lastSentAt = self.now(); self.status.lastSentCount = batch.count; self.status.lastError = nil
++                    self.persist()
++                    self.publish()
++                    if !self.pending.isEmpty { self.sendIfDue(baseURL: baseURL) }   // drain a backlog
++                } else {
++                    let why = err.map { $0.localizedDescription } ?? "HTTP \(code)"
++                    self.nextAttemptAt = self.now().addingTimeInterval(self.backoff)
++                    self.backoff = min(self.backoff * 2, Self.maxBackoff)
++                    self.log("minute mirror: send failed (\(why)); \(self.pending.count) queued, retry in \(Int(self.nextAttemptAt.timeIntervalSince(self.now())))s")
++                    self.setError(why)
++                }
++            }
++        }.resume()
++    }
++
++    private func setError(_ e: String) {
++        if status.lastError != e { status.lastError = e; publish() }
++    }
++
++    private func publish() {
++        status.queued = pending.count
++        let s = status
++        if let cb = onStatusChange { DispatchQueue.main.async { cb(s) } }
++    }
++
++    private func loadIfNeeded() {
++        guard !loaded else { return }
++        loaded = true
++        guard let url = fileURL, let d = try? Data(contentsOf: url),
++              let recs = try? JSONDecoder().decode([Record].self, from: d) else { return }
++        pending = Array(recs.suffix(Self.maxQueued))
++        pendingKeys = Set(pending.map(\.key))
++    }
++
++    private var writesSinceFull = 0
++    private func persist() {
++        guard let url = fileURL else { return }
++        // a large backlog (phone offline for hours) is rewritten every 10th change, not every minute
++        if pending.count > 500 { writesSinceFull += 1; if writesSinceFull % 10 != 0 { return } }
++        do {
++            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
++            try JSONEncoder().encode(pending).write(to: url, options: .atomic)
++        } catch {
++            log("minute mirror: could not save queue (\(error.localizedDescription))")
++        }
++    }
++}
+diff --git a/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
+new file mode 100644
+index 0000000..8addc2e
+--- /dev/null
++++ b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
+@@ -0,0 +1,165 @@
++import XCTest
++@testable import LibreLoop
++
++/// Fenix minute mirror (2026-11-29): every reading copied to Nightscout as ordinary sgv entries (device LibreLoop-minute) when Loop did not get them; data only.
++final class LibreLoopMinuteMirrorTests: XCTestCase {
++
++    final class StubProtocol: URLProtocol {
++        static var status = 200
++        static var requests: [URLRequest] = []
++        static var bodies: [Data] = []
++        override class func canInit(with request: URLRequest) -> Bool { true }
++        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
++        override func startLoading() {
++            Self.requests.append(request)
++            if let s = request.httpBodyStream {
++                s.open(); var d = Data(); var buf = [UInt8](repeating: 0, count: 4096)
++                while s.hasBytesAvailable { let n = s.read(&buf, maxLength: buf.count); if n <= 0 { break }; d.append(buf, count: n) }
++                s.close(); Self.bodies.append(d)
++            } else { Self.bodies.append(request.httpBody ?? Data()) }
++            let resp = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
++            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
++            client?.urlProtocol(self, didLoad: Data("[]".utf8))
++            client?.urlProtocolDidFinishLoading(self)
++        }
++        override func stopLoading() {}
++    }
++
++    var clock = Date(timeIntervalSince1970: 1_800_000_000)
++    var file: URL!
++
++    override func setUp() {
++        StubProtocol.status = 200; StubProtocol.requests = []; StubProtocol.bodies = []
++        file = FileManager.default.temporaryDirectory.appendingPathComponent("mm-\(UUID().uuidString).json")
++    }
++
++    private func makeMirror() -> LibreLoopMinuteMirror {
++        let c = URLSessionConfiguration.ephemeral
++        c.protocolClasses = [StubProtocol.self]
++        let m = LibreLoopMinuteMirror(fileURL: file, session: URLSession(configuration: c), now: { [unowned self] in self.clock })
++        m.secretHashProvider = { "abc123" }
++        return m
++    }
++
++    private func sample(_ life: UInt16, _ v: Double, forwarded: Bool = false, source: LibreLoopGlucoseSample.Source = .realtime) -> LibreLoopGlucoseSample {
++        LibreLoopGlucoseSample(date: Date(timeIntervalSince1970: 1_800_000_000 + Double(life) * 60), valueMgDL: v, trend: .stable,
++                               rateOfChangeMgDLPerMinute: 0.5, lifeCount: life, sensorTemperatureRaw: 300, isActionable: true,
++                               source: source, wasForwarded: forwarded, forwardSkipReason: forwarded ? nil : "Throttled (60s since last forward)")
++    }
++
++    private func waitFor(_ cond: @escaping () -> Bool, _ msg: String) {
++        let exp = expectation(description: msg)
++        DispatchQueue.global().async { for _ in 0..<200 { if cond() { exp.fulfill(); return }; usleep(10_000) } }
++        wait(for: [exp], timeout: 3)
++    }
++
++    func testRecordIsANightscoutGlucoseReading() throws {
++        let r = LibreLoopMinuteMirror.Record(sample: sample(100, 123.4), serial: "ABC")
++        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
++        XCTAssertEqual(json["type"] as? String, "sgv")
++        XCTAssertEqual(json["sgv"] as? Int, 123)
++        XCTAssertEqual(json["mgdl"] as? Double, 123.4)
++        XCTAssertEqual(json["device"] as? String, "LibreLoop-minute")
++        XCTAssertEqual(json["direction"] as? String, "Flat")
++        XCTAssertEqual(json["lifeCount"] as? Int, 100)
++        XCTAssertEqual(json["forwardedToLoop"] as? Bool, false)
++        XCTAssertEqual(json["date"] as? Int64, Int64((1_800_000_000 + 6000.0) * 1000))
++    }
++
++    func testReadingLoopReceivedIsNotSentAgain() {
++        let m = makeMirror()
++        m.enqueue(.init(sample: sample(1, 100, forwarded: true), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        usleep(200_000)
++        XCTAssertEqual(m.currentStatus.queued, 0, "Loop uploads the reading it used; the mirror must not duplicate it")
++        XCTAssertTrue(StubProtocol.requests.isEmpty)
++    }
++
++    func testDisabledDoesNothing() {
++        let m = makeMirror()
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: false, baseURL: "https://ns.example")
++        usleep(200_000)
++        XCTAssertEqual(m.currentStatus.queued, 0)
++        XCTAssertTrue(StubProtocol.requests.isEmpty)
++    }
++
++    func testSendsBatchWithSecretAndPath() {
++        let m = makeMirror()
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example/")
++        waitFor({ m.currentStatus.lastSentCount == 1 }, "sent")
++        let req = StubProtocol.requests[0]
++        XCTAssertEqual(req.url?.absoluteString, "https://ns.example/api/v1/entries")
++        XCTAssertEqual(req.httpMethod, "POST")
++        XCTAssertEqual(req.value(forHTTPHeaderField: "api-secret"), "abc123")
++        XCTAssertEqual(m.currentStatus.queued, 0)
++    }
++
++    func testBatchesUntilIntervalThenSendsAll() {
++        let m = makeMirror()
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.lastSentCount == 1 }, "first")
++        for i in 2...5 { m.enqueue(.init(sample: sample(UInt16(i), 100), serial: "A"), enabled: true, baseURL: "https://ns.example") }
++        usleep(200_000)
++        XCTAssertEqual(StubProtocol.requests.count, 1, "no send before the 4-minute interval")
++        XCTAssertEqual(m.currentStatus.queued, 4)
++        clock = clock.addingTimeInterval(241)
++        m.enqueue(.init(sample: sample(6, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.queued == 0 }, "drained")
++        let sent = try! JSONSerialization.jsonObject(with: StubProtocol.bodies[1]) as! [[String: Any]]
++        XCTAssertEqual(sent.map { $0["lifeCount"] as! Int }, [2, 3, 4, 5, 6])
++    }
++
++    func testFailureKeepsReadingsAndBacksOff() {
++        StubProtocol.status = 500
++        let m = makeMirror()
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.lastError == "HTTP 500" }, "failed")
++        XCTAssertEqual(m.currentStatus.queued, 1)
++        m.enqueue(.init(sample: sample(2, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        usleep(200_000)
++        XCTAssertEqual(StubProtocol.requests.count, 1, "backing off")
++        StubProtocol.status = 200
++        clock = clock.addingTimeInterval(61)
++        m.kick(enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.queued == 0 }, "retried")
++        XCTAssertNil(m.currentStatus.lastError)
++    }
++
++    func testNoSecretQueuesOnly() {
++        let m = makeMirror()
++        m.secretHashProvider = { nil }
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.lastError == "Nightscout API secret not set" }, "error")
++        XCTAssertEqual(m.currentStatus.queued, 1)
++        XCTAssertTrue(StubProtocol.requests.isEmpty)
++    }
++
++    func testSameReadingReplacedNotDuplicated() {
++        let m = makeMirror()
++        m.secretHashProvider = { nil }
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        m.enqueue(.init(sample: sample(1, 101), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m.currentStatus.lastError != nil }, "settled")
++        XCTAssertEqual(m.currentStatus.queued, 1)
++    }
++
++    func testQueueSurvivesRelaunch() {
++        let m = makeMirror()
++        m.secretHashProvider = { nil }
++        for i in 1...3 { m.enqueue(.init(sample: sample(UInt16(i), 100), serial: "A"), enabled: true, baseURL: "https://ns.example") }
++        waitFor({ m.currentStatus.queued == 3 }, "queued")
++        let m2 = makeMirror()
++        m2.enqueue(.init(sample: sample(4, 100), serial: "A"), enabled: true, baseURL: "https://ns.example")
++        waitFor({ m2.currentStatus.lastSentCount == 4 }, "sent all after relaunch")
++    }
++
++    func testStateRoundTripsMirrorSettings() {
++        var s = LibreLoopCGMManagerState()
++        XCTAssertFalse(s.minuteMirrorEnabled)
++        s.minuteMirrorEnabled = true
++        s.minuteMirrorURL = "https://ns.example"
++        let back = LibreLoopCGMManagerState(rawValue: s.rawValue)!
++        XCTAssertTrue(back.minuteMirrorEnabled)
++        XCTAssertEqual(back.minuteMirrorURL, "https://ns.example")
++        XCTAssertNil(LibreLoopCGMManagerState().rawValue["minuteMirrorEnabled"], "off = absent (stock rawState unchanged)")
++    }
++}
+diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+index 698cf24..af19071 100644
+--- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
++++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+@@ -17,6 +17,8 @@ struct LibreLoopSettingsView: View {
+     @State private var showingAllReadings = false
+     @State private var showingMinuteByMinuteWarning = false
+     @State private var confirmingCheckBGDosing = false
++    @State private var mirrorURLDraft = ""
++    @State private var mirrorSecretDraft = ""
+     @State private var activityFilter: ActivityFilter = .all
+     @State private var showingAllActivity = false
+     @State private var copyToast: String?
+@@ -38,6 +40,7 @@ struct LibreLoopSettingsView: View {
+             recentReadingsSection
+             debugInfoSection
+             forwardingSection
++            minuteMirrorSection
+             developerSection
+             activitySection
+             deleteSection
+@@ -491,6 +494,37 @@ struct LibreLoopSettingsView: View {
+     /// off (samples throttled to ~5 min) because Loop's dosing cadence was
+     /// designed against 5-min CGM input. Turning it on requires the user
+     /// to read the warning sheet.
++    // Fenix (2026-11-29): copy every reading to Nightscout for analysis. Data only.
++    private var minuteMirrorSection: some View {
++        Section(LocalizedString("Copy every reading to Nightscout", comment: "Fenix: minute mirror section")) {
++            Toggle(LocalizedString("Send all readings (data only)", comment: "Fenix: minute mirror toggle"), isOn: Binding(
++                get: { viewModel.minuteMirrorEnabled },
++                set: { viewModel.setMinuteMirror(enabled: $0, url: mirrorURLDraft) }
++            ))
++            TextField(LocalizedString("Nightscout URL", comment: "Fenix: minute mirror URL field"), text: $mirrorURLDraft)
++                .keyboardType(.URL)
++                .textInputAutocapitalization(.never)
++                .autocorrectionDisabled()
++                .onSubmit { viewModel.setMinuteMirror(enabled: viewModel.minuteMirrorEnabled, url: mirrorURLDraft) }
++            SecureField(viewModel.mirrorHasSecret
++                        ? LocalizedString("API secret (saved)", comment: "Fenix: minute mirror secret saved")
++                        : LocalizedString("API secret", comment: "Fenix: minute mirror secret field"), text: $mirrorSecretDraft)
++                .textInputAutocapitalization(.never)
++                .autocorrectionDisabled()
++                .onSubmit {
++                    viewModel.saveMirrorSecret(mirrorSecretDraft)
++                    mirrorSecretDraft = ""
++                }
++            Text(viewModel.mirrorStatusText)
++                .font(.caption)
++                .foregroundStyle(viewModel.mirrorStatusIsError ? .orange : .secondary)
++            Text(String(format: LocalizedString("Puts every sensor reading (about one a minute) in Nightscout. %1$@ already uploads the readings it uses; this adds the ones it skips, labelled LibreLoop-minute. It does not change what %1$@ receives or doses from.", comment: "Fenix: minute mirror footer (1: appName)"), appName))
++                .font(.caption)
++                .foregroundStyle(.secondary)
++        }
++        .onAppear { if mirrorURLDraft.isEmpty { mirrorURLDraft = viewModel.minuteMirrorURL ?? "" } }
++    }
++
+     private var forwardingSection: some View {
+         Section(String(format: LocalizedString("Forwarding to %1$@", comment: "Settings section: forwarding (1: appName)"), appName)) {
+             Toggle(LocalizedString("Send every reading (experimental)", comment: "Experimental minute-by-minute forwarding toggle"), isOn: Binding(
+@@ -729,6 +763,23 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+     @Published private(set) var pairedWith: String?
+     @Published private(set) var minuteByMinuteForwardingEnabled: Bool
+     @Published private(set) var doseFromCheckBGReadingsEnabled: Bool
++    @Published private(set) var minuteMirrorEnabled: Bool
++    @Published private(set) var minuteMirrorURL: String?
++    @Published private(set) var mirrorHasSecret: Bool
++    @Published private(set) var mirrorStatus = LibreLoopMinuteMirror.Status()
++
++    var mirrorStatusIsError: Bool { minuteMirrorEnabled && mirrorStatus.lastError != nil }
++    var mirrorStatusText: String {
++        guard minuteMirrorEnabled else { return LocalizedString("Off", comment: "Fenix: minute mirror off") }
++        var parts: [String] = []
++        if let t = mirrorStatus.lastSentAt {
++            parts.append(String(format: LocalizedString("Last sent %1$@ (%2$d readings)", comment: "Fenix: minute mirror last sent"),
++                                DateFormatter.localizedString(from: t, dateStyle: .none, timeStyle: .short), mirrorStatus.lastSentCount))
++        }
++        parts.append(String(format: LocalizedString("%1$d waiting", comment: "Fenix: minute mirror queued count"), mirrorStatus.queued))
++        if let e = mirrorStatus.lastError { parts.append(e) }
++        return parts.joined(separator: " · ")
++    }
+ 
+     init(cgmManager: LibreLoopCGMManager) {
+         self.cgmManager = cgmManager
+@@ -752,6 +803,22 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+         self.pairedWith = cgmManager.pairedWith
+         self.minuteByMinuteForwardingEnabled = cgmManager.state.experimentalMinuteByMinuteForwarding
+         self.doseFromCheckBGReadingsEnabled = cgmManager.state.doseFromCheckBGReadings
++        self.minuteMirrorEnabled = cgmManager.state.minuteMirrorEnabled
++        self.minuteMirrorURL = cgmManager.state.minuteMirrorURL
++        self.mirrorHasSecret = LibreLoopMinuteMirror.hasAPISecret()
++        self.mirrorStatus = cgmManager.minuteMirror.currentStatus
++        cgmManager.minuteMirror.setOnStatusChange { [weak self] s in self?.mirrorStatus = s }
++    }
++
++    func setMinuteMirror(enabled: Bool, url: String?) {
++        cgmManager.setMinuteMirror(enabled: enabled, url: url)
++    }
++
++    func saveMirrorSecret(_ secret: String) {
++        guard !secret.isEmpty else { return }
++        LibreLoopMinuteMirror.storeAPISecret(secret)
++        mirrorHasSecret = LibreLoopMinuteMirror.hasAPISecret()
++        cgmManager.minuteMirror.kick(enabled: cgmManager.state.minuteMirrorEnabled, baseURL: cgmManager.state.minuteMirrorURL)
+     }
+ 
+     /// Region codes as DiaBLE names them, with the raw code kept for reports.
+@@ -823,6 +890,8 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+             self.pairedWith = manager.pairedWith
+             self.minuteByMinuteForwardingEnabled = state.experimentalMinuteByMinuteForwarding
+             self.doseFromCheckBGReadingsEnabled = state.doseFromCheckBGReadings
++            self.minuteMirrorEnabled = state.minuteMirrorEnabled
++            self.minuteMirrorURL = state.minuteMirrorURL
+         }
+     }
+ }
