@@ -1,0 +1,805 @@
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+index b19734a..1abd5f1 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+@@ -439,6 +439,9 @@ public final class LibreLoopCGMManager: CGMManager {
+     private var cleaner = LibreLoopCleaner()
+     private var cleanOutputs: [UInt16: LibreLoopCleaner.Output] = [:]
+     private var cleanerSerial: String?
++    // fenix-09 frames waiting for their minute record (lifeCount -> frame). Only touched under `frameLock`.
++    private let frameLock = NSLock()
++    private var pendingFrames: [Int: LibreLoopRealtimeFrame] = [:]
+ 
+     func mirrorReading(_ sample: LibreLoopGlucoseSample) {
+         guard state.minuteMirrorEnabled else { return }
+@@ -452,7 +455,10 @@ public final class LibreLoopCGMManager: CGMManager {
+             record.cleanSlope = c.slope
+             record.cleanSentToLoop = state.sendCleanedReadings
+         }
+-        if record.forwardedToLoop {
++        if sample.source == .realtime, let frame = takeFrame(forLifeCount: sample.lifeCount) {
++            record.addFrameFields(frame)   // fenix-09: the full frame rides on this minute's own record
++        }
++        if record.forwardedToLoop == true {
+             // Loop uploads this reading itself (sgv). Keep the raw + cleaned pair for the hub under its own type so
+             // it can never replace Loop's entry (Nightscout matches entries on time + type).
+             guard record.clean != nil else { return }
+@@ -464,6 +470,68 @@ public final class LibreLoopCGMManager: CGMManager {
+         minuteMirror.enqueue(record, enabled: true, baseURL: state.minuteMirrorURL)
+     }
+ 
++    /// Fenix fenix-09: both switches on (the monitor asks before it builds a frame).
++    var wantsFullSensorData: Bool { state.minuteMirrorEnabled && state.mirrorFullSensorData }
++
++    /// A frame whose reading will get its own minute record (a value and no sensor fault: mirrorReading copies those)
++    /// waits here and is merged into that record, so Nightscout gets one entry for that minute, not two (review
++    /// 2026-11-29: extra no-sgv entries can crowd follower apps). Every other frame (no value, sensor fault) goes out
++    /// on its own as `fenixframe`.
++    static func frameGetsMinuteRecord(_ f: LibreLoopRealtimeFrame) -> Bool { f.currentMgDL != nil && !f.hasBlockingIssue }
++
++    func mirrorFrame(_ frame: LibreLoopRealtimeFrame) {
++        guard wantsFullSensorData else { return }
++        guard Self.frameGetsMinuteRecord(frame) else {
++            enqueueStandaloneFrame(frame)
++            return
++        }
++        frameLock.lock()
++        pendingFrames[frame.lifeCount] = frame
++        // a frame whose reading never reached the mirror (e.g. a duplicate the ingest path skipped) is not lost:
++        // after 10 minutes it goes out on its own
++        let stale = pendingFrames.keys.filter { $0 < frame.lifeCount - 10 }
++        let orphans = stale.compactMap { pendingFrames.removeValue(forKey: $0) }
++        frameLock.unlock()
++        orphans.forEach(enqueueStandaloneFrame)
++    }
++
++    /// The waiting frame for this minute, removed (nil if none).
++    func takeFrame(forLifeCount lifeCount: UInt16) -> LibreLoopRealtimeFrame? {
++        frameLock.lock(); defer { frameLock.unlock() }
++        return pendingFrames.removeValue(forKey: Int(lifeCount))
++    }
++
++    var pendingFrameCount: Int { frameLock.lock(); defer { frameLock.unlock() }; return pendingFrames.count }
++
++    private func enqueueStandaloneFrame(_ frame: LibreLoopRealtimeFrame) {
++        let record = LibreLoopMinuteMirror.Record(frame: frame, serial: state.sensorSerial ?? "unknown")
++        minuteMirror.enqueue(record, enabled: true, baseURL: state.minuteMirrorURL)
++    }
++
++    /// Fenix fenix-09: every clinical record (raw electrode channels) as a `fenixclinical` entry. Timed by lifeCount
++    /// from the sensor start (they can be backfill minutes). Skipped until the start is known (it is pinned from the
++    /// first realtime frame), so a backfill minute is never stamped with the wrong time.
++    func mirrorClinical(_ c: ClinicalReadingRecord) {
++        guard wantsFullSensorData, let start = state.activatedAt else { return }
++        let frame = LibreLoopClinicalFrame(
++            lifeCount: Int(c.lifeCount), rawWord1: Int(c.rawSensorWord1), rawWord2: Int(c.rawSensorWord2),
++            rawWord3: Int(c.rawSensorWord3), reservedWord: Int(c.reservedWord), currentRaw: Int(c.currentGlucoseRaw),
++            historicRaw: Int(c.historicGlucoseRaw), currentMgDL: c.currentGlucoseMgDL.map(Int.init),
++            historicMgDL: c.historicGlucoseMgDL.map(Int.init), historicLifeCountEstimate: c.historicLifeCountEstimate.map(Int.init))
++        let record = LibreLoopMinuteMirror.Record(clinical: frame, date: start.addingTimeInterval(TimeInterval(c.lifeCount) * 60),
++                                                   serial: state.sensorSerial ?? "unknown")
++        minuteMirror.enqueue(record, enabled: true, baseURL: state.minuteMirrorURL)
++    }
++
++    /// Settings: also send every sensor frame and clinical record (default OFF). Needs the minute mirror on.
++    public func setMirrorFullSensorData(_ enabled: Bool) {
++        var updated = state
++        updated.mirrorFullSensorData = enabled
++        setState(updated)
++        llog("mirror full sensor data: \(enabled ? "ON" : "OFF")")
++        minuteMirror.kick(enabled: updated.minuteMirrorEnabled, baseURL: updated.minuteMirrorURL)
++    }
++
+     // MARK: - Fenix reading cleaner (fenix-08, 2026-11-29; docs/CGM_CLEANING.md)
+ 
+     /// Runs on every realtime reading that is not a sensor fault, before the forward throttle. Thread-safe: readings
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+index 9658da3..2e9f926 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+@@ -65,6 +65,9 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+     /// the raw one. The cleaner always runs and its result is recorded; this only decides what Loop gets.
+     /// Default OFF; missing in rawState = off.
+     public var sendCleanedReadings: Bool = false
++    /// Fenix fenix-09 (2026-11-29): with the minute mirror on, also send every sensor frame (all fields) and clinical
++    /// record (raw channels) to Nightscout as `fenixframe` / `fenixclinical` entries. Data only. Default OFF.
++    public var mirrorFullSensorData: Bool = false
+ 
+     public var checkBGDosingPolicy: LibreLoopCheckBGDosingPolicy {
+         LibreLoopCheckBGDosingPolicy(doseFromCheckBGReadings: doseFromCheckBGReadings)
+@@ -161,6 +164,7 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         self.minuteMirrorEnabled = rawValue["minuteMirrorEnabled"] as? Bool ?? false
+         self.minuteMirrorURL = rawValue["minuteMirrorURL"] as? String
+         self.sendCleanedReadings = rawValue["fenixSendCleanedReadings"] as? Bool ?? false
++        self.mirrorFullSensorData = rawValue["fenixMirrorFullSensorData"] as? Bool ?? false
+         self.wearDurationMinutes = rawValue["wearDurationMinutes"] as? Int
+         self.warmupDurationMinutes = rawValue["warmupDurationMinutes"] as? Int
+         self.generation = (rawValue["generation"] as? Int).map { UInt16(clamping: $0) }
+@@ -205,6 +209,9 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         if sendCleanedReadings {
+             raw["fenixSendCleanedReadings"] = true
+         }
++        if mirrorFullSensorData {
++            raw["fenixMirrorFullSensorData"] = true
++        }
+         raw["wearDurationMinutes"] = wearDurationMinutes
+         raw["warmupDurationMinutes"] = warmupDurationMinutes
+         raw["generation"] = generation.map { Int($0) }
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+index 64fca6e..bc3504a 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopMinuteMirror.swift
+@@ -31,23 +31,104 @@ public final class LibreLoopMinuteMirror {
+         public var dateString: String     // ISO 8601
+         public var sgv: Int?              // Nightscout glucose field (whole mg/dL); nil on fenixclean records
+         public var direction: String?     // Nightscout trend arrow name; nil on fenixclean records
+-        public var mgdl: Double           // unrounded value
++        public var mgdl: Double?          // unrounded value (nil on a frame with no usable value)
+         public var lifeCount: Int
+         public var serial: String
+         public var source: String         // realtime | historical | clinical
+         public var trendRate: Double?     // sensor rate of change, mg/dL/min
+-        public var actionable: Bool
+-        public var blocking: Bool
+-        public var forwarded: Bool
+-        public var forwardedToLoop: Bool
++        // Optional since fenix-09: not meaningful on fenixclinical records; on fenixframe records the forwarding
++        // outcome is on the sgv / fenixclean entry with the same lifeCount instead.
++        public var actionable: Bool?
++        public var blocking: Bool?
++        public var forwarded: Bool?
++        public var forwardedToLoop: Bool?
+         public var skip: String?
+         public var condition: String?     // belowRange | aboveRange
+-        public var temperatureRaw: Int
++        public var temperatureRaw: Int?
+         // fenix-08: what the cleaner made of this reading (nil for backfill and faults)
+         public var clean: Double?
+         public var cleanReason: String?
+         public var cleanSlope: Double?
+         public var cleanSentToLoop: Bool?
++        // fenix-09 fenixframe: every field of the realtime frame (names as in RealtimeGlucoseReading)
++        public var valid: Bool?
++        public var word: Int?
++        public var readingMgdl: Int?
++        public var uncapped: Int?
++        public var dqRaw: Int?
++        public var condRaw: Int?
++        public var rocRaw: Int?
++        public var trendRaw: Int?
++        public var statusByte: Int?
++        public var actionableRaw: Int?
++        public var esaDuration: Int?
++        public var tempStatus: Int?
++        public var projected: Int?
++        public var histLifeCount: Int?
++        public var histWord: Int?
++        public var histReading: Int?
++        public var histDQRaw: Int?
++        public var histRangeRaw: Int?
++        public var histMgdl: Int?
++        public var histValid: Bool?
++        public var uncappedHist: Int?
++        public var rest: Int?
++        public var trailing: Int?
++        public var fastData: String?      // hex
++        public var plaintext: String?     // hex, the whole decrypted frame (replays through RealtimeGlucoseReading)
++        public var issues: String?
++        // fenix-09 fenixclinical: the clinical record
++        public var raw1: Int?
++        public var raw2: Int?
++        public var raw3: Int?
++        public var reserved: Int?
++        public var clinCurrentRaw: Int?
++        public var clinHistoricRaw: Int?
++        public var clinHistoric: Int?
++        public var clinHistLifeCountEst: Int?
++
++        /// fenix-09: one realtime frame, all fields. No sgv/direction, so nothing draws or alarms on it.
++        public init(frame f: LibreLoopRealtimeFrame, serial: String) {
++            type = LibreLoopMinuteMirror.frameRecordType
++            date = Int64((f.date.timeIntervalSince1970 * 1000).rounded())
++            dateString = Self.iso.string(from: f.date)
++            mgdl = f.currentMgDL.map(Double.init)
++            lifeCount = f.lifeCount
++            self.serial = serial
++            source = "realtime"
++            trendRate = f.rateOfChange.map { ($0 * 100).rounded() / 100 }
++            actionable = f.isActionable
++            blocking = f.hasBlockingIssue
++            temperatureRaw = f.temperature
++            addFrameFields(f)
++        }
++
++        /// fenix-09: the frame's own fields (not type, date, value or forwarding outcome). Used for a standalone
++        /// fenixframe entry and to put the frame on the minute's sgv / fenixclean record.
++        public mutating func addFrameFields(_ f: LibreLoopRealtimeFrame) {
++            valid = f.currentValid; word = f.currentWord; readingMgdl = f.readingMgDL; uncapped = f.uncappedCurrent
++            dqRaw = f.dqErrorRaw; condRaw = f.sensorConditionRaw; rocRaw = f.rateOfChangeRaw; trendRaw = f.trendRaw
++            statusByte = f.trendAndStatusByte; actionableRaw = f.actionableStatus; esaDuration = f.esaDuration
++            tempStatus = f.temperatureStatus; projected = f.projectedGlucose; histLifeCount = f.historicalLifeCount
++            histWord = f.historicalWord; histReading = f.historicalReading; histDQRaw = f.historicalDQErrorRaw
++            histRangeRaw = f.historicRangeStatusRaw; histMgdl = f.historicalMgDL; histValid = f.historicalValid
++            uncappedHist = f.uncappedHistoric; rest = f.rest; trailing = f.trailingByte; fastData = f.fastDataHex
++            plaintext = f.plaintextHex; issues = f.issues
++        }
++
++        /// fenix-09: one clinical record (raw channels). No sgv/direction.
++        public init(clinical c: LibreLoopClinicalFrame, date d: Date, serial: String) {
++            type = LibreLoopMinuteMirror.clinicalRecordType
++            date = Int64((d.timeIntervalSince1970 * 1000).rounded())
++            dateString = Self.iso.string(from: d)
++            mgdl = c.currentMgDL.map(Double.init)
++            lifeCount = c.lifeCount
++            self.serial = serial
++            source = "clinical"
++            raw1 = c.rawWord1; raw2 = c.rawWord2; raw3 = c.rawWord3; reserved = c.reservedWord
++            clinCurrentRaw = c.currentRaw; clinHistoricRaw = c.historicRaw; clinHistoric = c.historicMgDL
++            clinHistLifeCountEst = c.historicLifeCountEstimate
++        }
+ 
+         public init(sample: LibreLoopGlucoseSample, serial: String) {
+             date = Int64((sample.date.timeIntervalSince1970 * 1000).rounded())
+@@ -111,6 +192,9 @@ public final class LibreLoopMinuteMirror {
+     static let keychainService = "com.fenix.libreloop.minutemirror"
+     /// Entry type for the raw + cleaned pair of readings Loop received (Loop's own upload stays the sgv entry).
+     public static let cleanRecordType = "fenixclean"
++    /// fenix-09: one entry per decoded realtime frame (all fields) and per clinical record (raw channels).
++    public static let frameRecordType = "fenixframe"
++    public static let clinicalRecordType = "fenixclinical"
+     static let keychainAccount = "nightscout-api-secret-sha1"
+ 
+     // MARK: state (only touched on `queue`)
+@@ -121,6 +205,8 @@ public final class LibreLoopMinuteMirror {
+     private var nextAttemptAt = Date.distantPast
+     private var backoff: TimeInterval = 60
+     private var status = Status()
++    /// Queue cap (tests lower it). Only touched on `queue`.
++    var maxQueued = LibreLoopMinuteMirror.maxQueued
+     private var loaded = false
+     private let fileURL: URL?
+     private let session: URLSession
+@@ -166,7 +252,7 @@ public final class LibreLoopMinuteMirror {
+         guard enabled else { return }
+         // Loop uploads the readings it received itself; sending them again as sgv would duplicate (or overwrite) its
+         // entry. The fenix-08 raw + cleaned pair for those goes under its own type.
+-        guard !record.forwardedToLoop || record.type == Self.cleanRecordType else { return }
++        guard record.forwardedToLoop != true || record.type == Self.cleanRecordType else { return }
+         queue.async {
+             self.loadIfNeeded()
+             if self.pendingKeys.contains(record.key) {
+@@ -176,11 +262,7 @@ public final class LibreLoopMinuteMirror {
+             } else {
+                 self.pending.append(record)
+                 self.pendingKeys.insert(record.key)
+-                if self.pending.count > Self.maxQueued {
+-                    let drop = self.pending.count - Self.maxQueued
+-                    for r in self.pending.prefix(drop) { self.pendingKeys.remove(r.key) }
+-                    self.pending.removeFirst(drop)
+-                }
++                if self.pending.count > self.maxQueued { self.evict(self.pending.count - self.maxQueued) }
+             }
+             self.persist()
+             self.publish()
+@@ -188,6 +270,20 @@ public final class LibreLoopMinuteMirror {
+         }
+     }
+ 
++    /// fenix-09: when the queue is full, the full-data-only entries (fenixframe / fenixclinical) go first, oldest
++    /// first; only then the oldest readings. On `queue`.
++    private func evict(_ n: Int) {
++        var drop = Set<Int>()
++        for (i, r) in pending.enumerated() where r.type == Self.frameRecordType || r.type == Self.clinicalRecordType {
++            if drop.count == n { break }
++            drop.insert(i)
++        }
++        var i = 0
++        while drop.count < n && i < pending.count { drop.insert(i); i += 1 }
++        for j in drop { pendingKeys.remove(pending[j].key) }
++        pending = pending.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
++    }
++
+     /// Try a send now if one is due (e.g. after settings change). Safe to call from any thread.
+     public func kick(enabled: Bool, baseURL: String?) {
+         guard enabled else { return }
+@@ -288,8 +384,9 @@ public final class LibreLoopMinuteMirror {
+                 self.inFlight = false
+                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                 if err == nil, (200..<300).contains(code) {
+-                    let sent = Set(batch.map(\.key))
+-                    self.pending.removeAll { sent.contains($0.key) && batch.contains($0) }
++                    // remove what was sent, unless it was replaced (same key, newer content) while in flight
++                    let sent = Dictionary(batch.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
++                    self.pending.removeAll { sent[$0.key] == $0 }
+                     self.pendingKeys = Set(self.pending.map(\.key))
+                     self.backoff = 60
+                     self.nextAttemptAt = self.now().addingTimeInterval(self.pending.count > 0 ? 5 : Self.minSendInterval)
+diff --git a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+index 6c9dbc7..a000209 100644
+--- a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
++++ b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+@@ -207,7 +207,9 @@ extension LibreLoopCGMManager {
+             onEmbeddedHistorical: { [weak self] lifeCount, mgdl in self?.captureEmbeddedHistorical(lifeCount: lifeCount, mgdl: mgdl) },
+             onPatchStatus: { [weak self] status in self?.handlePatchStatus(status) },
+             onLifeCount: { [weak self] lifeCount in self?.handleLifeCount(lifeCount) },
+-            onRawRead: { [weak self] record in self?.captureRead(record) }
++            onRawRead: { [weak self] record in self?.captureRead(record) },
++            onRealtimeFrame: { [weak self] frame in self?.mirrorFrame(frame) },
++            frameWanted: { [weak self] in self?.wantsFullSensorData ?? false }
+         )
+         monitor.start()
+     }
+@@ -809,6 +811,7 @@ extension LibreLoopCGMManager {
+         // Capture every clinical record for the debug stream view (incl. raw
+         // channels and realtime-duplicate minutes), independent of forwarding.
+         captureClinicalStream(record)
++        mirrorClinical(record)   // Fenix fenix-09: raw channels to Nightscout (data only)
+         guard let activatedAt = state.activatedAt else {
+             llog("clinical record received before activatedAt known; deferring")
+             return
+diff --git a/LibreLoop/LibreLoop/Sensor/LibreLoopGlucoseSample.swift b/LibreLoop/LibreLoop/Sensor/LibreLoopGlucoseSample.swift
+index cedb308..75380a7 100644
+--- a/LibreLoop/LibreLoop/Sensor/LibreLoopGlucoseSample.swift
++++ b/LibreLoop/LibreLoop/Sensor/LibreLoopGlucoseSample.swift
+@@ -357,6 +357,89 @@ public struct LibreLoopStreamReadRecord: Identifiable, Equatable, Sendable {
+ /// One captured embedded-historical value — the finalized 5-minute point carried
+ /// inside each realtime frame (char 0898177a), keyed at its `historicalLifeCount`
+ /// (lags the current minute by ~17 and snaps to a 5-minute boundary).
++/// Fenix fenix-09 (2026-11-29): every field of one decoded Libre 3 realtime frame, as plain numbers, for the full
++/// sensor data mirror (docs/LIBRELOOP_DATA.md). Built for every frame, including ones with no glucose value
++/// (warmup, faults). Data only: nothing here reaches Loop.
++public struct LibreLoopRealtimeFrame: Equatable, Sendable {
++    public var date: Date
++    public var lifeCount: Int
++    public var currentWord: Int
++    public var readingMgDL: Int
++    public var currentMgDL: Int?          // nil when the sensor gave no usable value
++    public var currentValid: Bool
++    public var uncappedCurrent: Int
++    public var dqErrorRaw: Int
++    public var sensorConditionRaw: Int
++    public var rateOfChangeRaw: Int
++    public var rateOfChange: Double?      // mg/dL/min
++    public var trendRaw: Int
++    public var trendAndStatusByte: Int
++    public var actionableStatus: Int
++    public var esaDuration: Int
++    public var temperature: Int
++    public var temperatureStatus: Int
++    public var projectedGlucose: Int
++    public var historicalLifeCount: Int
++    public var historicalWord: Int
++    public var historicalReading: Int
++    public var historicalDQErrorRaw: Int
++    public var historicRangeStatusRaw: Int
++    public var historicalMgDL: Int?
++    public var historicalValid: Bool
++    public var uncappedHistoric: Int
++    public var rest: Int
++    public var trailingByte: Int
++    public var fastDataHex: String
++    public var plaintextHex: String
++    /// LibreLoop's own reading of the flags (same rules as the sample it forwards).
++    public var isActionable: Bool
++    public var hasBlockingIssue: Bool
++    public var issues: String?
++
++    public init(date: Date, lifeCount: Int, currentWord: Int, readingMgDL: Int, currentMgDL: Int?, currentValid: Bool,
++                uncappedCurrent: Int, dqErrorRaw: Int, sensorConditionRaw: Int, rateOfChangeRaw: Int, rateOfChange: Double?,
++                trendRaw: Int, trendAndStatusByte: Int, actionableStatus: Int, esaDuration: Int, temperature: Int,
++                temperatureStatus: Int, projectedGlucose: Int, historicalLifeCount: Int, historicalWord: Int,
++                historicalReading: Int, historicalDQErrorRaw: Int, historicRangeStatusRaw: Int, historicalMgDL: Int?,
++                historicalValid: Bool, uncappedHistoric: Int, rest: Int, trailingByte: Int, fastDataHex: String,
++                plaintextHex: String, isActionable: Bool, hasBlockingIssue: Bool, issues: String?) {
++        self.date = date; self.lifeCount = lifeCount; self.currentWord = currentWord; self.readingMgDL = readingMgDL
++        self.currentMgDL = currentMgDL; self.currentValid = currentValid; self.uncappedCurrent = uncappedCurrent
++        self.dqErrorRaw = dqErrorRaw; self.sensorConditionRaw = sensorConditionRaw; self.rateOfChangeRaw = rateOfChangeRaw
++        self.rateOfChange = rateOfChange; self.trendRaw = trendRaw; self.trendAndStatusByte = trendAndStatusByte
++        self.actionableStatus = actionableStatus; self.esaDuration = esaDuration; self.temperature = temperature
++        self.temperatureStatus = temperatureStatus; self.projectedGlucose = projectedGlucose
++        self.historicalLifeCount = historicalLifeCount; self.historicalWord = historicalWord
++        self.historicalReading = historicalReading; self.historicalDQErrorRaw = historicalDQErrorRaw
++        self.historicRangeStatusRaw = historicRangeStatusRaw; self.historicalMgDL = historicalMgDL
++        self.historicalValid = historicalValid; self.uncappedHistoric = uncappedHistoric; self.rest = rest
++        self.trailingByte = trailingByte; self.fastDataHex = fastDataHex; self.plaintextHex = plaintextHex
++        self.isActionable = isActionable; self.hasBlockingIssue = hasBlockingIssue; self.issues = issues
++    }
++}
++
++/// Fenix fenix-09: one clinical record (char 08981ab8) as plain numbers. Words 1-3 are the raw sensor channels.
++public struct LibreLoopClinicalFrame: Equatable, Sendable {
++    public var lifeCount: Int
++    public var rawWord1: Int
++    public var rawWord2: Int
++    public var rawWord3: Int
++    public var reservedWord: Int
++    public var currentRaw: Int
++    public var historicRaw: Int
++    public var currentMgDL: Int?
++    public var historicMgDL: Int?
++    public var historicLifeCountEstimate: Int?
++
++    public init(lifeCount: Int, rawWord1: Int, rawWord2: Int, rawWord3: Int, reservedWord: Int, currentRaw: Int,
++                historicRaw: Int, currentMgDL: Int?, historicMgDL: Int?, historicLifeCountEstimate: Int?) {
++        self.lifeCount = lifeCount; self.rawWord1 = rawWord1; self.rawWord2 = rawWord2; self.rawWord3 = rawWord3
++        self.reservedWord = reservedWord; self.currentRaw = currentRaw; self.historicRaw = historicRaw
++        self.currentMgDL = currentMgDL; self.historicMgDL = historicMgDL
++        self.historicLifeCountEstimate = historicLifeCountEstimate
++    }
++}
++
+ public struct LibreLoopEmbeddedHistoricalSample: Equatable, Sendable {
+     public let date: Date
+     public let lifeCount: UInt16
+diff --git a/LibreLoop/LibreLoop/Sensor/LibreLoopSensorMonitor.swift b/LibreLoop/LibreLoop/Sensor/LibreLoopSensorMonitor.swift
+index 35efee8..ed77b4c 100644
+--- a/LibreLoop/LibreLoop/Sensor/LibreLoopSensorMonitor.swift
++++ b/LibreLoop/LibreLoop/Sensor/LibreLoopSensorMonitor.swift
+@@ -59,6 +59,10 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+     /// BLE conditions.
+     public typealias ReadyHandler = @Sendable () -> Void
+     public typealias RawReadHandler = @Sendable (LibreLoopStreamReadRecord) -> Void
++    /// Fenix fenix-09: every decoded realtime frame, all fields (data mirror only).
++    public typealias RealtimeFrameHandler = @Sendable (LibreLoopRealtimeFrame) -> Void
++    /// Fenix fenix-09: cheap check (two Bools) so a frame is only built while the full-data switch is on.
++    public typealias FrameWantedHandler = @Sendable () -> Bool
+ 
+     private let session: SensorSession
+     // Held strongly so the underlying CBCentralManager survives past pairing.
+@@ -88,6 +92,8 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+     private var lifeCountHandler: LifeCountHandler?
+     private var readyHandler: ReadyHandler?
+     private var rawReadHandler: RawReadHandler?
++    private var realtimeFrameHandler: RealtimeFrameHandler?
++    private var frameWantedHandler: FrameWantedHandler?
+     /// Monotonic id for captured read records (debug inspector).
+     private var readSequence = 0
+     /// Per-session outbound write sequence counter, used for AES-CCM nonce
+@@ -111,7 +117,9 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+                             onPatchStatus: @escaping PatchStatusHandler = { _ in },
+                             onLifeCount: @escaping LifeCountHandler = { _ in },
+                             onReady: @escaping ReadyHandler = {},
+-                            onRawRead: @escaping RawReadHandler = { _ in }) {
++                            onRawRead: @escaping RawReadHandler = { _ in },
++                            onRealtimeFrame: @escaping RealtimeFrameHandler = { _ in },
++                            frameWanted: @escaping FrameWantedHandler = { false }) {
+         lock.lock()
+         defer { lock.unlock() }
+         self.readingHandler = onReading
+@@ -124,6 +132,8 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+         self.lifeCountHandler = onLifeCount
+         self.readyHandler = onReady
+         self.rawReadHandler = onRawRead
++        self.realtimeFrameHandler = onRealtimeFrame
++        self.frameWantedHandler = frameWanted
+     }
+ 
+     /// Build + emit a captured read record (debug inspector). Thread-safe.
+@@ -445,6 +455,8 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+         lifeCountHandler = nil
+         readyHandler = nil
+         rawReadHandler = nil
++        realtimeFrameHandler = nil
++        frameWantedHandler = nil
+         lock.unlock()
+         t?.cancel()
+         wd?.cancel()
+@@ -547,6 +559,18 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+                 lastGlucoseAt = event.receivedAt   // feed the silence watchdog
+                 lock.unlock()
+                 lcHandler?(reading.lifeCount)
++                // Fenix fenix-09: hand over the whole frame (every field), including frames with no glucose value.
++                // Data mirror only. It runs before the reading is forwarded so the manager can attach the frame to
++                // that minute's mirror record, so it must stay trivial: switch off = one Bool check and nothing else;
++                // on = a struct of integers built from the hex already made above, and a dictionary insert.
++                lock.lock()
++                let frameHandler = realtimeFrameHandler
++                let frameWanted = frameWantedHandler
++                lock.unlock()
++                if let frameHandler, frameWanted?() == true {
++                    frameHandler(Self.makeFrame(from: reading, assessment: assessment, plaintextHex: plaintextHex,
++                                                receivedAt: event.receivedAt))
++                }
+                 if let sample = Self.makeSample(from: reading, assessment: assessment, receivedAt: event.receivedAt) {
+                     lock.lock()
+                     let handler = readingHandler
+@@ -651,6 +675,50 @@ public final class LibreLoopSensorMonitor: @unchecked Sendable {
+         )
+     }
+ 
++    /// Fenix fenix-09: every field of the frame as plain numbers (see LibreLoopRealtimeFrame).
++    static func makeFrame(
++        from reading: RealtimeGlucoseReading,
++        assessment: Libre3GlucoseQualityAssessment,
++        plaintextHex: String,
++        receivedAt: Date
++    ) -> LibreLoopRealtimeFrame {
++        LibreLoopRealtimeFrame(
++            date: receivedAt,
++            lifeCount: Int(reading.lifeCount),
++            currentWord: Int(reading.currentWord),
++            readingMgDL: Int(reading.readingMgDL),
++            currentMgDL: reading.currentGlucoseMgDL.map(Int.init),
++            currentValid: reading.isCurrentGlucoseValid,
++            uncappedCurrent: Int(reading.uncappedCurrentMgDL),
++            dqErrorRaw: Int(reading.dqErrorRaw),
++            sensorConditionRaw: Int(reading.sensorConditionRaw),
++            rateOfChangeRaw: Int(reading.rateOfChangeRaw),
++            rateOfChange: reading.rateOfChangeMgDLPerMinute.map(Double.init),
++            trendRaw: Int(reading.trendRaw),
++            trendAndStatusByte: Int(reading.trendAndStatusByte),
++            actionableStatus: Int(reading.actionableStatus),
++            esaDuration: Int(reading.esaDuration),
++            temperature: Int(reading.temperature),
++            temperatureStatus: Int(reading.temperatureStatus),
++            projectedGlucose: Int(reading.projectedGlucose),
++            historicalLifeCount: Int(reading.historicalLifeCount),
++            historicalWord: Int(reading.historicalWord),
++            historicalReading: Int(reading.historicalReading),
++            historicalDQErrorRaw: Int(reading.historicalReadingDQErrorRaw),
++            historicRangeStatusRaw: Int(reading.historicResultRangeStatusRaw),
++            historicalMgDL: reading.historicalGlucoseMgDL.map(Int.init),
++            historicalValid: reading.isHistoricalGlucoseValid,
++            uncappedHistoric: Int(reading.uncappedHistoricMgDL),
++            rest: Int(reading.rest),
++            trailingByte: Int(reading.trailingByte),
++            fastDataHex: reading.fastData.map { String(format: "%02x", $0) }.joined(),
++            plaintextHex: plaintextHex,
++            isActionable: assessment.issues.isEmpty,
++            hasBlockingIssue: !assessment.blockingIssues.isEmpty,
++            issues: assessment.issues.isEmpty ? nil : assessment.issues.map { String(describing: $0) }.joined(separator: ", ")
++        )
++    }
++
+     /// Pick the most user-relevant issue and render it as a short UI string.
+     /// Warmup and expiration are the most actionable signals to a user; we
+     /// surface those preferentially and fall back to a one-line summary of
+diff --git a/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
+index 66f35c1..53f83c1 100644
+--- a/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
++++ b/LibreLoop/LibreLoopTests/LibreLoopMinuteMirrorTests.swift
+@@ -1,4 +1,5 @@
+ import XCTest
++import RoundWhiteDiscKit
+ @testable import LibreLoop
+ 
+ /// Fenix minute mirror (2026-11-29): every reading copied to Nightscout as ordinary sgv entries (device LibreLoop-minute) when Loop did not get them; data only.
+@@ -183,4 +184,183 @@ final class LibreLoopMinuteMirrorTests: XCTestCase {
+         m.secretHashProvider = { nil }
+         XCTAssertNil(m.target(baseURL: "https://typed.example"))
+     }
++
++    // MARK: fenix-09 full sensor data
++
++    private func frame(_ life: Int, mgdl: Int?) -> LibreLoopRealtimeFrame {
++        LibreLoopRealtimeFrame(date: Date(timeIntervalSince1970: 1_800_000_000 + Double(life) * 60), lifeCount: life,
++                               currentWord: 0x8064, readingMgDL: 100, currentMgDL: mgdl, currentValid: mgdl != nil,
++                               uncappedCurrent: 100, dqErrorRaw: 0, sensorConditionRaw: 0, rateOfChangeRaw: -120,
++                               rateOfChange: -1.2, trendRaw: 3, trendAndStatusByte: 0x13, actionableStatus: 1, esaDuration: 0,
++                               temperature: 3210, temperatureStatus: 2, projectedGlucose: 98, historicalLifeCount: life - 17,
++                               historicalWord: 0x0060, historicalReading: 96, historicalDQErrorRaw: 0, historicRangeStatusRaw: 0,
++                               historicalMgDL: 96, historicalValid: true, uncappedHistoric: 96, rest: 0, trailingByte: 7,
++                               fastDataHex: "0102030405060708", plaintextHex: "aabb", isActionable: mgdl != nil,
++                               hasBlockingIssue: mgdl == nil, issues: mgdl == nil ? "currentGlucoseUnavailable" : nil)
++    }
++
++    func testFrameRecordCarriesEveryField() throws {
++        let r = LibreLoopMinuteMirror.Record(frame: frame(500, mgdl: 100), serial: "ABC")
++        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
++        XCTAssertEqual(json["type"] as? String, "fenixframe")
++        XCTAssertNil(json["sgv"], "nothing may draw or alarm on a frame entry")
++        XCTAssertNil(json["direction"])
++        XCTAssertEqual(json["device"] as? String, "LibreLoop-minute")
++        XCTAssertEqual(json["histLifeCount"] as? Int, 483)
++        XCTAssertEqual(json["histMgdl"] as? Int, 96)
++        XCTAssertEqual(json["histValid"] as? Bool, true)
++        XCTAssertEqual(json["temperatureRaw"] as? Int, 3210)
++        XCTAssertEqual(json["tempStatus"] as? Int, 2)
++        XCTAssertEqual(json["projected"] as? Int, 98)
++        XCTAssertEqual(json["rocRaw"] as? Int, -120)
++        XCTAssertEqual(json["fastData"] as? String, "0102030405060708")
++        XCTAssertEqual(json["plaintext"] as? String, "aabb")
++        XCTAssertEqual(json["mgdl"] as? Double, 100)
++        XCTAssertNil(json["forwardedToLoop"], "forwarding outcome lives on the sgv/fenixclean entry")
++    }
++
++    func testFrameWithNoValueIsStillRecorded() throws {
++        let r = LibreLoopMinuteMirror.Record(frame: frame(501, mgdl: nil), serial: "ABC")
++        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
++        XCTAssertNil(json["mgdl"])
++        XCTAssertEqual(json["valid"] as? Bool, false)
++        XCTAssertEqual(json["blocking"] as? Bool, true)
++        XCTAssertEqual(json["issues"] as? String, "currentGlucoseUnavailable")
++    }
++
++    func testClinicalRecordCarriesRawChannels() throws {
++        let c = LibreLoopClinicalFrame(lifeCount: 600, rawWord1: 1234, rawWord2: 2345, rawWord3: 0x0e12, reservedWord: 0,
++                                       currentRaw: 100, historicRaw: 96, currentMgDL: 100, historicMgDL: 96,
++                                       historicLifeCountEstimate: 583)
++        let r = LibreLoopMinuteMirror.Record(clinical: c, date: Date(timeIntervalSince1970: 1_800_036_000), serial: "ABC")
++        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
++        XCTAssertEqual(json["type"] as? String, "fenixclinical")
++        XCTAssertNil(json["sgv"])
++        XCTAssertEqual(json["raw1"] as? Int, 1234)
++        XCTAssertEqual(json["raw3"] as? Int, 0x0e12)
++        XCTAssertEqual(json["clinHistoric"] as? Int, 96)
++        XCTAssertEqual(json["date"] as? Int64, 1_800_036_000_000)
++    }
++
++    func testSgvCleanAndFrameEntriesDoNotCollide() {
++        let m = makeMirror()
++        // no Nightscout target: queue only, so the count is exact
++        m.enqueue(.init(sample: sample(7, 100), serial: "A"), enabled: true, baseURL: nil)
++        var clean = LibreLoopMinuteMirror.Record(sample: sample(7, 100, forwarded: true), serial: "A")
++        clean.type = LibreLoopMinuteMirror.cleanRecordType; clean.sgv = nil; clean.clean = 100
++        m.enqueue(clean, enabled: true, baseURL: nil)
++        m.enqueue(.init(frame: frame(7, mgdl: nil), serial: "A"), enabled: true, baseURL: nil)
++        m.enqueue(.init(frame: frame(7, mgdl: nil), serial: "A"), enabled: true, baseURL: nil)  // repeat
++        waitFor({ m.currentStatus.queued >= 3 }, "queued")
++        usleep(200_000)
++        XCTAssertEqual(m.currentStatus.queued, 3, "sgv + fenixclean + one frame; the repeated frame replaces its copy")
++        XCTAssertTrue(StubProtocol.requests.isEmpty)
++    }
++
++    func testFrameMergesIntoTheMinuteRecord() throws {
++        var r = LibreLoopMinuteMirror.Record(sample: sample(9, 100), serial: "A")
++        r.addFrameFields(frame(9, mgdl: 100))
++        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
++        XCTAssertEqual(json["type"] as? String, "sgv", "still Loop-style glucose entry")
++        XCTAssertEqual(json["sgv"] as? Int, 100)
++        XCTAssertEqual(json["forwardedToLoop"] as? Bool, false, "forwarding outcome kept")
++        XCTAssertEqual(json["histMgdl"] as? Int, 96)
++        XCTAssertEqual(json["plaintext"] as? String, "aabb")
++    }
++
++    func testMakeFrameFromARealSensorFrame() throws {
++        // live frame from RoundWhiteDiscKit's DataPlaneTests (lifeCount 14563, 98 mg/dL, rate -0.42, temp 2592)
++        let hex = "e3386200d6ff0000f023d1386c000b62006c00200a9e03113d03100000"
++        var bytes = Data(); var i = hex.startIndex
++        while i < hex.endIndex { let j = hex.index(i, offsetBy: 2); bytes.append(UInt8(hex[i..<j], radix: 16)!); i = j }
++        let reading = try RealtimeGlucoseReading(plaintext: bytes)
++        let assessment = reading.currentGlucoseQualityAssessment(lifecycle: SensorLifecycle(currentLifeCountMinutes: Int(reading.lifeCount)))
++        let at = Date(timeIntervalSince1970: 1_800_000_000)
++        let f = LibreLoopSensorMonitor.makeFrame(from: reading, assessment: assessment, plaintextHex: hex, receivedAt: at)
++        XCTAssertEqual(f.date, at)
++        XCTAssertEqual(f.lifeCount, 14563)
++        XCTAssertEqual(f.currentMgDL, 98)
++        XCTAssertEqual(f.readingMgDL, Int(reading.readingMgDL))
++        XCTAssertEqual(f.currentWord, Int(reading.currentWord))
++        XCTAssertEqual(f.rateOfChangeRaw, -42)
++        XCTAssertEqual(f.temperature, 2592)
++        XCTAssertEqual(f.temperatureStatus, Int(reading.temperatureStatus))
++        XCTAssertEqual(f.projectedGlucose, Int(reading.projectedGlucose))
++        XCTAssertEqual(f.historicalLifeCount, Int(reading.historicalLifeCount))
++        XCTAssertEqual(f.historicalMgDL, reading.historicalGlucoseMgDL.map(Int.init))
++        XCTAssertEqual(f.historicalValid, reading.isHistoricalGlucoseValid)
++        XCTAssertEqual(f.historicalDQErrorRaw, Int(reading.historicalReadingDQErrorRaw))
++        XCTAssertEqual(f.historicRangeStatusRaw, Int(reading.historicResultRangeStatusRaw))
++        XCTAssertEqual(f.uncappedCurrent, Int(reading.uncappedCurrentMgDL))
++        XCTAssertEqual(f.uncappedHistoric, Int(reading.uncappedHistoricMgDL))
++        XCTAssertEqual(f.dqErrorRaw, 0)
++        XCTAssertEqual(f.sensorConditionRaw, 0)
++        XCTAssertEqual(f.trendRaw, Int(reading.trendRaw))
++        XCTAssertEqual(f.actionableStatus, Int(reading.actionableStatus))
++        XCTAssertEqual(f.fastDataHex, "9e03113d03100000")
++        XCTAssertEqual(f.plaintextHex, hex)
++        XCTAssertEqual(f.isActionable, assessment.issues.isEmpty)
++        XCTAssertEqual(f.hasBlockingIssue, !assessment.blockingIssues.isEmpty)
++    }
++
++    func testFullDataSwitchRoundTripsAndDefaultsOff() {
++        var s = LibreLoopCGMManager().state
++        XCTAssertFalse(s.mirrorFullSensorData)
++        XCTAssertNil(s.rawValue["fenixMirrorFullSensorData"], "missing = off")
++        s.mirrorFullSensorData = true
++        XCTAssertEqual(LibreLoopCGMManagerState(rawValue: s.rawValue)?.mirrorFullSensorData, true)
++    }
++
++    func testSwitchOffSendsNoFrames() {
++        let manager = LibreLoopCGMManager()
++        manager.state.minuteMirrorEnabled = true
++        manager.state.mirrorFullSensorData = false
++        XCTAssertFalse(manager.wantsFullSensorData)
++        manager.mirrorFrame(frame(20, mgdl: 100))
++        XCTAssertEqual(manager.pendingFrameCount, 0)
++        manager.state.minuteMirrorEnabled = false
++        manager.state.mirrorFullSensorData = true
++        XCTAssertFalse(manager.wantsFullSensorData, "needs the minute mirror on too")
++        manager.mirrorFrame(frame(21, mgdl: 100))
++        XCTAssertEqual(manager.pendingFrameCount, 0)
++    }
++
++    func testFrameWithAValueWaitsForItsMinuteRecord() {
++        let manager = LibreLoopCGMManager()
++        manager.state.minuteMirrorEnabled = true
++        manager.state.mirrorFullSensorData = true
++        manager.mirrorFrame(frame(30, mgdl: 100))
++        XCTAssertEqual(manager.pendingFrameCount, 1)
++        XCTAssertEqual(manager.takeFrame(forLifeCount: 30)?.lifeCount, 30)
++        XCTAssertNil(manager.takeFrame(forLifeCount: 30), "taken once")
++        XCTAssertFalse(LibreLoopCGMManager.frameGetsMinuteRecord(frame(31, mgdl: nil)), "no value: goes out on its own")
++    }
++
++    func testFullQueueDropsFullDataEntriesFirst() {
++        let m = makeMirror()
++        m.maxQueued = 3
++        m.enqueue(.init(sample: sample(1, 100), serial: "A"), enabled: true, baseURL: nil)
++        m.enqueue(.init(frame: frame(2, mgdl: nil), serial: "A"), enabled: true, baseURL: nil)
++        m.enqueue(.init(sample: sample(3, 100), serial: "A"), enabled: true, baseURL: nil)
++        m.enqueue(.init(sample: sample(4, 100), serial: "A"), enabled: true, baseURL: nil)
++        waitFor({ m.currentStatus.queued == 3 }, "capped")
++        // send them to see which three are left
++        m.loopCredentialsProvider = { (URL(string: "https://ns.example")!, "s") }
++        m.kick(enabled: true, baseURL: nil)
++        waitFor({ !StubProtocol.bodies.isEmpty }, "sent")
++        let sent = (try? JSONSerialization.jsonObject(with: StubProtocol.bodies[0])) as? [[String: Any]] ?? []
++        XCTAssertEqual(sent.compactMap { $0["lifeCount"] as? Int }.sorted(), [1, 3, 4], "the frame went first, readings kept")
++    }
++
++    func testOldQueuedRecordsStillDecode() throws {
++        // a queue file written by build 28 (fenix-06 v2 / 08): non-optional fields present
++        let old = """
++        [{"type":"sgv","device":"LibreLoop-minute","date":1,"dateString":"x","sgv":100,"direction":"Flat","mgdl":100,
++          "lifeCount":1,"serial":"A","source":"realtime","actionable":true,"blocking":false,"forwarded":false,
++          "forwardedToLoop":false,"temperatureRaw":300}]
++        """
++        let recs = try JSONDecoder().decode([LibreLoopMinuteMirror.Record].self, from: Data(old.utf8))
++        XCTAssertEqual(recs.first?.forwardedToLoop, false)
++        XCTAssertEqual(recs.first?.mgdl, 100)
++    }
+ }
+diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+index 64b0f62..8004b50 100644
+--- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
++++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+@@ -534,6 +534,15 @@ struct LibreLoopSettingsView: View {
+             Text(viewModel.mirrorStatusText)
+                 .font(.caption)
+                 .foregroundStyle(viewModel.mirrorStatusIsError ? .orange : .secondary)
++            // Fenix fenix-09: every sensor frame and clinical record too (default off).
++            Toggle(LocalizedString("Include full sensor data", comment: "Fenix: full sensor data mirror toggle"), isOn: Binding(
++                get: { viewModel.mirrorFullSensorDataEnabled },
++                set: { viewModel.setMirrorFullSensorData($0) }
++            ))
++            .disabled(!viewModel.minuteMirrorEnabled)
++            Text(LocalizedString("Also sends every field the sensor reports each minute (its own 5-minute value, temperature, quality flags, raw signal) as separate data entries. Nothing draws or alarms on them.", comment: "Fenix: full sensor data footer"))
++                .font(.caption)
++                .foregroundStyle(.secondary)
+             Text(String(format: LocalizedString("Puts every sensor reading (about one a minute) in Nightscout. %1$@ already uploads the readings it uses; this adds the ones it skips, labelled LibreLoop-minute. It does not change what %1$@ receives or doses from.", comment: "Fenix: minute mirror footer (1: appName)"), appName))
+                 .font(.caption)
+                 .foregroundStyle(.secondary)
+@@ -796,6 +805,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+     @Published private(set) var minuteByMinuteForwardingEnabled: Bool
+     @Published private(set) var doseFromCheckBGReadingsEnabled: Bool
+     @Published private(set) var sendCleanedReadingsEnabled: Bool
++    @Published private(set) var mirrorFullSensorDataEnabled: Bool
+     @Published private(set) var minuteMirrorEnabled: Bool
+     @Published private(set) var minuteMirrorURL: String?
+     @Published private(set) var mirrorHasSecret: Bool
+@@ -839,6 +849,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+         self.minuteByMinuteForwardingEnabled = cgmManager.state.experimentalMinuteByMinuteForwarding
+         self.doseFromCheckBGReadingsEnabled = cgmManager.state.doseFromCheckBGReadings
+         self.sendCleanedReadingsEnabled = cgmManager.state.sendCleanedReadings
++        self.mirrorFullSensorDataEnabled = cgmManager.state.mirrorFullSensorData
+         self.minuteMirrorEnabled = cgmManager.state.minuteMirrorEnabled
+         self.minuteMirrorURL = cgmManager.state.minuteMirrorURL
+         self.mirrorHasSecret = LibreLoopMinuteMirror.hasAPISecret()
+@@ -881,6 +892,10 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+         cgmManager.setSendCleanedReadings(enabled)
+     }
+ 
++    func setMirrorFullSensorData(_ enabled: Bool) {
++        cgmManager.setMirrorFullSensorData(enabled)
++    }
++
+     @MainActor
+     func makeStreamDebugViewModel() -> LibreLoopStreamDebugViewModel {
+         LibreLoopStreamDebugViewModel(cgmManager: cgmManager)
+@@ -932,6 +947,7 @@ final class LibreLoopSettingsViewModel: ObservableObject, LibreLoopStateObserver
+             self.minuteByMinuteForwardingEnabled = state.experimentalMinuteByMinuteForwarding
+             self.doseFromCheckBGReadingsEnabled = state.doseFromCheckBGReadings
+             self.sendCleanedReadingsEnabled = state.sendCleanedReadings
++            self.mirrorFullSensorDataEnabled = state.mirrorFullSensorData
+             self.minuteMirrorEnabled = state.minuteMirrorEnabled
+             self.minuteMirrorURL = state.minuteMirrorURL
+         }
