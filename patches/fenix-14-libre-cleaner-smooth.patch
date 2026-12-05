@@ -390,7 +390,7 @@ index 8ee778e..09b2689 100644
      }
  }
 diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
-index 663b1ab..f838507 100644
+index 663b1ab..45e5f10 100644
 --- a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 +++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 @@ -2,10 +2,10 @@
@@ -449,7 +449,7 @@ index 663b1ab..f838507 100644
          }
      }
  
-@@ -50,101 +43,122 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -50,101 +43,123 @@ final class LibreLoopCleanerTests: XCTestCase {
  
      func testCompression_11_29_20_08() {
          let out = run([(0, 138, 2691), (1, 138, 2702), (2, 139, 2706), (3, 140, 2700), (4, 141, 2701), (5, 144, 2703), (6, 146, 2707), (7, 148, 2703), (8, 151, 2705), (9, 152, 2708), (10, 154, 2709), (11, 154, 2716), (12, 155, 2714), (13, 156, 2708), (14, 159, 2704), (15, 163, 2702), (16, 166, 2695), (17, 168, 2692), (18, 169, 2677), (19, 173, 2700), (20, 174, 2716), (21, 171, 2733), (22, 162, 2750), (23, 150, 2760), (24, 139, 2768), (25, 132, 2760), (26, 130, 2758), (27, 133, 2751), (28, 139, 2753), (29, 146, 2752), (30, 152, 2745), (31, 157, 2756), (32, 162, 2768), (33, 164, 2768), (34, 160, 2771), (35, 159, 2768), (36, 162, 2758), (37, 167, 2772), (38, 171, 2780), (39, 173, 2785), (40, 170, 2771)])
@@ -539,7 +539,7 @@ index 663b1ab..f838507 100644
 +            var g: [Double] = Array(repeating: 160, count: 30); var x = 160.0
 +            while x > 55 { x = max(55, x - rate); g.append(x) }
 +            g += Array(repeating: 55, count: 40)
-+            let seq: [R] = g.enumerated().map { ($0.offset, $0.element, 3000) }
++            let seq: [R] = g.enumerated().map { (p: (offset: Int, element: Double)) -> R in (p.offset, p.element, 3000) }
 +            assertNeverAboveReadings(run(seq, sensorAgeAtStart: 300), under: 100, by: 8)
 +        }
      }
@@ -559,7 +559,7 @@ index 663b1ab..f838507 100644
 +        var g: [Double] = Array(repeating: 160, count: 30); var x = 160.0
 +        while x > 55 { x = max(55, x - 8); g.append(x) }
 +        g += Array(repeating: 55, count: 20)
-+        let seq: [R] = g.enumerated().map { ($0.offset, $0.element, 3000) }
++        let seq: [R] = g.enumerated().map { (p: (offset: Int, element: Double)) -> R in (p.offset, p.element, 3000) }
 +        assertNeverAboveReadings(run(seq), under: 80, by: 15)
 +    }
 +
@@ -571,7 +571,7 @@ index 663b1ab..f838507 100644
 +                var g: [Double] = Array(repeating: 150, count: 15); var x = 150.0
 +                while x > 60 { x = max(60, x - rate); g.append(x) }
 +                g += Array(repeating: 60, count: 10)
-+                let seq: [R] = g.enumerated().map { ($0.offset, $0.element, 3000) }
++                let seq: [R] = g.enumerated().map { (p: (offset: Int, element: Double)) -> R in (p.offset, p.element, 3000) }
 +                assertNeverAboveReadings(run(seq, sensorAgeAtStart: age), under: 110, by: 6)
 +            }
 +        }
@@ -585,45 +585,47 @@ index 663b1ab..f838507 100644
 -            else { XCTAssertGreaterThanOrEqual(b.out.value, b.raw - 1e-9, "minute \(b.min)") }
 -        }
 +    func testFastVDipIsHeld() {
-+        var seq: [R] = (0..<20).map { ($0, 180, 3000) }
-+        seq += (0..<4).map { (20 + $0, 180 - 12 * Double($0 + 1), 3000 + 15 * Double($0 + 1)) }
-+        seq += (0..<4).map { (24 + $0, 132 + 12 * Double($0 + 1), 3060) }
-+        seq += (0..<10).map { (28 + $0, 180, 3060) }
++        var seq: [R] = []
++        for i in 0..<20 { seq.append((i, 180, 3000)) }
++        for i in 0..<4 { let k = Double(i + 1); seq.append((20 + i, 180 - 12 * k, 3000 + 15 * k)) }
++        for i in 0..<4 { let k = Double(i + 1); seq.append((24 + i, 132 + 12 * k, 3060)) }
++        for i in 0..<10 { seq.append((28 + i, 180, 3060)) }
 +        XCTAssertGreaterThanOrEqual(run(seq).map(\.out.value).min()!, 150)
-+    }
-+
+     }
+ 
+-    func testOneMinuteSpikeUpNeverReachesLoop() {
+-        var seq: [R] = (0..<20).map { ($0, 120, 3000) }
+-        seq[10] = (10, 165, 3000)
+-        let out = run(seq)
+-        XCTAssertTrue(out.allSatisfy { $0.out.value <= 124.01 }, "\(out.map { Int($0.out.value) })")
 +    /// new sensor: a 60-point bounce every ~19 minutes reaches Loop as a nearly flat line through the middle
 +    func testNewSensorBounceIsTheMiddle() {
-+        let seq: [R] = (0..<90).map { ($0, (260 + 30 * sin(Double($0) / 3)).rounded(), 3000) }
++        let seq: [R] = (0..<90).map { (i: Int) -> R in let v: Double = (260 + 30 * sin(Double(i) / 3)).rounded(); return (i, v, 3000) }
 +        let out = run(seq, sensorAgeAtStart: 100).dropFirst(20).map(\.out.value)
 +        XCTAssertGreaterThanOrEqual(out.min()!, 254)
 +        XCTAssertLessThanOrEqual(out.max()!, 266)
-+    }
-+
-+    /// after 12 hours the new-sensor mode is off (same as no age)
-+    func testNewSensorModeEndsAt12Hours() {
-+        let seq: [R] = (0..<30).map { ($0, 150 + Double($0 % 7), 3000) }
-+        let a = run(seq, sensorAgeAtStart: 800).map(\.out.value), b = run(seq).map(\.out.value)
-+        for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: 1e-9) }
      }
  
-     func testOneMinuteSpikeUpNeverReachesLoop() {
-         var seq: [R] = (0..<20).map { ($0, 120, 3000) }
-         seq[10] = (10, 165, 3000)
--        let out = run(seq)
--        XCTAssertTrue(out.allSatisfy { $0.out.value <= 124.01 }, "\(out.map { Int($0.out.value) })")
--    }
--
 -    func testSmoothFallIntoALowIsFollowedWithoutTemperature() {
 -        // 150 falling 4/min to 66, no temperature: believed at the readings' speed
 -        let seq: [R] = (0..<22).map { ($0, 150 - 4 * Double($0), nil) }
 -        let out = run(seq)
 -        for o in out { XCTAssertLessThanOrEqual(o.out.value, o.raw + 2, "minute \(o.min)") }
++    /// after 12 hours the new-sensor mode is off (same as no age)
++    func testNewSensorModeEndsAt12Hours() {
++        let seq: [R] = (0..<30).map { (i: Int) -> R in let v: Double = 150 + Double(i % 7); return (i, v, 3000) }
++        let a = run(seq, sensorAgeAtStart: 800).map(\.out.value), b = run(seq).map(\.out.value)
++        for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: 1e-9) }
++    }
++
++    func testOneMinuteSpikeUpNeverReachesLoop() {
++        var seq: [R] = (0..<20).map { (i: Int) -> R in (i, 120, 3000) }
++        seq[10] = (10, 165, 3000)
 +        XCTAssertLessThanOrEqual(run(seq).map(\.out.value).max()!, 121)
      }
  
      func testGapStartsFresh() {
-@@ -153,12 +167,15 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -153,12 +168,15 @@ final class LibreLoopCleanerTests: XCTestCase {
          XCTAssertEqual(out[3].out.reason, .fresh)
      }
  
@@ -644,7 +646,7 @@ index 663b1ab..f838507 100644
      }
  
      func testNonFiniteReadingPassesUntouched() {
-@@ -167,13 +184,10 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -167,13 +185,10 @@ final class LibreLoopCleanerTests: XCTestCase {
          XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(60), temperature: 3000).value.isNaN)
      }
  
@@ -654,7 +656,7 @@ index 663b1ab..f838507 100644
 -        seq += (30..<36).map { ($0, 200, 3000) }
 +    /// Loop's number never moves faster than the line's top speed except when following a low or a returning level
 +    func testNoStepsOnASteadyClimb() {
-+        let seq: [R] = (0..<40).map { ($0, 100 + 3 * Double($0), 3000) }
++        let seq: [R] = (0..<40).map { (i: Int) -> R in let v: Double = 100 + 3 * Double(i); return (i, v, 3000) }
          let out = run(seq)
 -        for (a, b) in zip(out, out.dropFirst()) where b.out.value > 124 {
 -            XCTAssertLessThanOrEqual(b.out.value - a.out.value, 3.5 + 1e-9, "minute \(b.min)")
