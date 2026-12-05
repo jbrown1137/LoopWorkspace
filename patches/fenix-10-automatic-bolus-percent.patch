@@ -1,0 +1,179 @@
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index e256477..ea996cc 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -324,6 +324,11 @@ final class LoopDataManager: ObservableObject {
+                                   projectOngoingDoses: projectOngoingDoses)
+     }
+ 
++    /// Fenix fenix-10: "Automatic Bolus %" (Algorithm Experiments). nil when off or out of range = stock 40 %.
++    var automaticBolusApplicationFactor: Double? {
++        UserDefaults.standard.fenixAutomaticBolusPercent.map { Double($0) / 100.0 }
++    }
++
+     var enabledAlgorithmExperiments: Set<ExperimentOption> {
+         var experiments: Set<ExperimentOption> = []
+         if UserDefaults.standard.integralRetrospectiveCorrectionEnabled {
+@@ -628,8 +633,18 @@ extension LoopDataManager {
+     }
+ 
+     func algorithmExperiments(for dosingStrategy: AutomaticDosingStrategy, output: AlgorithmOutput<StoredCarbEntry>? = nil) -> [AlgorithmExperiment] {
+-        AlgorithmExperiment.records(enabled: enabledAlgorithmExperiments, dosingStrategy: dosingStrategy,
+-                                    volatilityBaseline: volatilityBaseline?.value, output: output)
++        var records = AlgorithmExperiment.records(enabled: enabledAlgorithmExperiments, dosingStrategy: dosingStrategy,
++                                                  volatilityBaseline: volatilityBaseline?.value, output: output)
++        // Fenix fenix-10: record the automatic-bolus % when it is in effect (automatic bolus strategy), so the hub's
++        // replays use the same share as the phone. gbpaOverrides: Glucose Based Partial Application wins when on.
++        if dosingStrategy == .automaticBolus, let percent = UserDefaults.standard.fenixAutomaticBolusPercent {
++            records.append(AlgorithmExperiment(identifier: "fenixAutomaticBolusPercent", parameters: .object([
++                "version": .number(1),
++                "percent": .number(Double(percent)),
++                "gbpaOverrides": .bool(enabledAlgorithmExperiments.contains(.glucoseBasedApplicationFactor)),
++            ])))
++        }
++        return records
+     }
+ 
+     /// The median σ5 over the last four weeks, for guard + runway's volatility band. Nil until there is a day of glucose.
+diff --git a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+index 96f445d..9d6439d 100644
+--- a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
++++ b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+@@ -44,6 +44,7 @@ public struct ExperimentsSettingsView: View {
+     @AppStorage(UserDefaults.Key.GuardAndRunwayEnabled.rawValue) private var isGuardAndRunwayEnabled = false
+     @AppStorage(UserDefaults.Key.SlowRetrospectiveCorrectionEnabled.rawValue) private var isSlowRetrospectiveCorrectionEnabled = false
+     @AppStorage(UserDefaults.Key.ReboundBudgetEnabled.rawValue) private var isReboundBudgetEnabled = false
++    @AppStorage(UserDefaults.Key.FenixAutomaticBolusPercent.rawValue) private var fenixAutomaticBolusPercent = 0
+     var automaticDosingStrategy: AutomaticDosingStrategy
+ 
+     public var body: some View {
+@@ -90,6 +91,17 @@ public struct ExperimentsSettingsView: View {
+                         name: NSLocalizedString("Rebound Budget (Fenix)", comment: "Title of the Fenix rebound budget experiment"),
+                         enabled: isReboundBudgetEnabled)
+                 }
++                // Fenix fenix-10: automatic bolus % (default off)
++                NavigationLink(destination: AutomaticBolusPercentSelectionView(percent: $fenixAutomaticBolusPercent,
++                                                                                isGlucoseBasedOn: isGlucoseBasedApplicationFactorEnabled,
++                                                                                automaticDosingStrategy: automaticDosingStrategy)) {
++                    ExperimentRow(
++                        name: UserDefaults.validFenixAutomaticBolusPercent(fenixAutomaticBolusPercent).map {
++                            String(format: NSLocalizedString("Automatic Bolus %% (Fenix): %d%%", comment: "Title of the Fenix automatic bolus percent setting with its value"), $0)
++                        } ?? NSLocalizedString("Automatic Bolus % (Fenix)", comment: "Title of the Fenix automatic bolus percent setting"),
++                        enabled: UserDefaults.validFenixAutomaticBolusPercent(fenixAutomaticBolusPercent) != nil && automaticDosingStrategy == .automaticBolus
++                            && !isGlucoseBasedApplicationFactorEnabled)
++                }
+                 Text(NSLocalizedString("About 2 weeks with the same setup is a good amount of time to see a change in outcomes such as time in range and lows. Over just a few days, ordinary day-to-day variation can hide or exaggerate the effect.", comment: "Suggested length of time to try an algorithm experiment setup."))
+                     .font(.footnote)
+                     .foregroundColor(.secondary)
+@@ -110,6 +122,7 @@ extension UserDefaults {
+         case GuardAndRunwayEnabled = "com.loopkit.algorithmExperiments.guardAndRunwayEnabled"
+         case SlowRetrospectiveCorrectionEnabled = "com.loopkit.algorithmExperiments.slowRetrospectiveCorrectionEnabled"
+         case ReboundBudgetEnabled = "com.fenix.algorithmExperiments.reboundBudgetEnabled"
++        case FenixAutomaticBolusPercent = "com.fenix.algorithmExperiments.automaticBolusPercent"
+     }
+ 
+     var glucoseBasedApplicationFactorEnabled: Bool {
+@@ -148,6 +161,20 @@ extension UserDefaults {
+         }
+     }
+ 
++    /// Fenix fenix-10: 10-40 (%) is valid; anything else (0 = off, missing, corrupt, above stock) = nil = stock 40 %.
++    /// Above 40 % would be more automatic insulin than stock and has not been backtested (review 2026-12-04).
++    static let fenixAutomaticBolusPercentRange = 10...40
++
++    static func validFenixAutomaticBolusPercent(_ value: Int) -> Int? {
++        fenixAutomaticBolusPercentRange.contains(value) ? value : nil
++    }
++
++    var fenixAutomaticBolusPercent: Int? {
++        // Int only, exactly like the screen's @AppStorage Int, so the screen and dosing can't disagree (review 2026-12-04)
++        get { (object(forKey: Key.FenixAutomaticBolusPercent.rawValue) as? Int).flatMap(UserDefaults.validFenixAutomaticBolusPercent) }
++        set { set(newValue ?? 0, forKey: Key.FenixAutomaticBolusPercent.rawValue) }
++    }
++
+     var reboundBudgetEnabled: Bool {
+         get {
+             bool(forKey: Key.ReboundBudgetEnabled.rawValue) as Bool
+@@ -184,3 +211,47 @@ public struct ReboundBudgetSelectionView: View {
+         .navigationBarTitleDisplayMode(.inline)
+     }
+ }
++
++/// Fenix fenix-10: on/off plus the percent (10-80, step 5). Off = Loop's stock 40 %.
++public struct AutomaticBolusPercentSelectionView: View {
++    @Binding var percent: Int
++    var isGlucoseBasedOn: Bool
++    var automaticDosingStrategy: AutomaticDosingStrategy
++
++    private var isOn: Binding<Bool> {
++        Binding(get: { UserDefaults.validFenixAutomaticBolusPercent(percent) != nil },
++                set: { percent = $0 ? 35 : 0 })   // 35 %: best trade on Jeff's 11-22..12-03 replay (RESULTS 2026-12-04)
++    }
++
++    public var body: some View {
++        ScrollView {
++            VStack(spacing: 10) {
++                Text(NSLocalizedString("Automatic Bolus % (Fenix)", comment: "Title for the Fenix automatic bolus percent description"))
++                    .font(.headline)
++                    .padding(.bottom, 20)
++                Divider()
++                Text(NSLocalizedString("With Automatic Bolus, each Loop cycle gives a share of the correction it calculates as a bolus. Stock Loop gives 40%. A smaller share means Loop stacks less insulin on a rise it doesn't understand (a snack, a soda, rescue sugar), at the cost of slower correction of real highs. The largest automatic bolus per cycle is this share of your maximum bolus too.\n\nOff = stock 40%. 10% to 40%: nothing above stock. Your maximum bolus, maximum basal, suspend threshold and insulin limit are not changed.", comment: "Description of the Fenix automatic bolus percent setting."))
++                    .foregroundColor(.secondary)
++                if isGlucoseBasedOn {
++                    Text(NSLocalizedString("Glucose Based Partial Application is on and takes precedence. Turn it off to use this percent.", comment: "Note when glucose based partial application overrides the Fenix automatic bolus percent."))
++                        .foregroundColor(.orange)
++                }
++                if automaticDosingStrategy != .automaticBolus {
++                    Text(NSLocalizedString("Only used with the Automatic Bolus dosing strategy.", comment: "Note when the dosing strategy is not automatic bolus."))
++                        .foregroundColor(.orange)
++                }
++                Divider()
++                Toggle(NSLocalizedString("Use my own percent", comment: "Toggle for the Fenix automatic bolus percent"), isOn: isOn)
++                    .padding(.top, 20)
++                if isOn.wrappedValue {
++                    Stepper(value: $percent, in: UserDefaults.fenixAutomaticBolusPercentRange, step: 5) {
++                        Text(String(format: NSLocalizedString("%d%% of each correction", comment: "Fenix automatic bolus percent value"), percent))
++                    }
++                }
++            }
++            .padding()
++        }
++        .navigationBarTitleDisplayMode(.inline)
++    }
++}
++
+diff --git a/Loop/LoopCore/Managers/LoopCycle.swift b/Loop/LoopCore/Managers/LoopCycle.swift
+index 2e47ce1..4c6c51c 100644
+--- a/Loop/LoopCore/Managers/LoopCycle.swift
++++ b/Loop/LoopCore/Managers/LoopCycle.swift
+@@ -119,6 +119,9 @@ public protocol LoopCycleHost: AnyObject {
+     var activeOverride: TemporaryScheduleOverride? { get }
+ 
+     var enabledAlgorithmExperiments: Set<ExperimentOption> { get }
++    /// Fenix fenix-10: the automatic-bolus share (0.10-0.80) from the "Automatic Bolus %" setting; nil = Loop's stock
++    /// 40 %. Glucose Based Partial Application, when enabled, still takes precedence inside LoopAlgorithm.
++    var automaticBolusApplicationFactor: Double? { get }
+     /// Guard + runway's volatility baseline; asked only while that experiment is enabled.
+     func currentVolatilityBaseline(at date: Date) async -> Double?
+     func algorithmExperiments(for dosingStrategy: AutomaticDosingStrategy, output: AlgorithmOutput<StoredCarbEntry>?) -> [AlgorithmExperiment]
+@@ -137,6 +140,11 @@ public protocol LoopCycleHost: AnyObject {
+     var controllerStatus: StoredDosingDecision.ControllerStatus { get }
+ }
+ 
++public extension LoopCycleHost {
++    /// Fenix fenix-10 default: stock behaviour for any host that doesn't provide the setting.
++    var automaticBolusApplicationFactor: Double? { nil }
++}
++
+ public final class LoopCycle {
+     /// What one cycle computed and did.
+     public struct Outcome {
+@@ -237,6 +245,8 @@ public final class LoopCycle {
+ 
+             let dosingStrategy = host.currentDosingStrategy
+             input.recommendationType = dosingStrategy.recommendationType
++            // Fenix fenix-10: Jeff's automatic-bolus % (nil = stock 40 %)
++            input.automaticBolusApplicationFactor = host.automaticBolusApplicationFactor
+             outcome.dosingDecision.algorithmExperiments = host.algorithmExperiments(for: dosingStrategy, output: nil)
+             outcome.input = input
+ 

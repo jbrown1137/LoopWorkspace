@@ -1,0 +1,746 @@
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+index 1abd5f1..10f06dd 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+@@ -543,7 +543,9 @@ public final class LibreLoopCGMManager: CGMManager {
+             // new sensor: start the line from scratch (review 2026-11-29)
+             cleaner = LibreLoopCleaner(); cleanOutputs.removeAll(); cleanerSerial = serial
+         }
+-        let out = cleaner.clean(raw: sample.valueMgDL, at: sample.date)
++        // v2 needs the sensor temperature (compression = fast fall + the sensor warming); 0 = not reported
++        let temperature: Double? = sample.sensorTemperatureRaw > 0 ? Double(sample.sensorTemperatureRaw) : nil
++        let out = cleaner.clean(raw: sample.valueMgDL, at: sample.date, temperature: temperature)
+         cleanOutputs[sample.lifeCount] = out
+         if cleanOutputs.count > 40 {
+             let newest = Int(sample.lifeCount)
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+index 2e9f926..5e6584d 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+@@ -163,7 +163,8 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         self.doseFromCheckBGReadings = rawValue["doseFromCheckBGReadings"] as? Bool ?? false
+         self.minuteMirrorEnabled = rawValue["minuteMirrorEnabled"] as? Bool ?? false
+         self.minuteMirrorURL = rawValue["minuteMirrorURL"] as? String
+-        self.sendCleanedReadings = rawValue["fenixSendCleanedReadings"] as? Bool ?? false
++        // fenix-11: v2 has its own key, so a v1 "on" doesn't carry over to new logic (review 2026-12-04)
++        self.sendCleanedReadings = rawValue["fenixSendCleanedReadingsV2"] as? Bool ?? false
+         self.mirrorFullSensorData = rawValue["fenixMirrorFullSensorData"] as? Bool ?? false
+         self.wearDurationMinutes = rawValue["wearDurationMinutes"] as? Int
+         self.warmupDurationMinutes = rawValue["warmupDurationMinutes"] as? Int
+@@ -207,7 +208,7 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         }
+         raw["minuteMirrorURL"] = minuteMirrorURL
+         if sendCleanedReadings {
+-            raw["fenixSendCleanedReadings"] = true
++            raw["fenixSendCleanedReadingsV2"] = true
+         }
+         if mirrorFullSensorData {
+             raw["fenixMirrorFullSensorData"] = true
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+index 047b36b..833e18e 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+@@ -2,22 +2,33 @@
+ //  LibreLoopCleaner.swift
+ //  LibreLoop
+ //
+-//  Fenix (Jeff Brown) 2026-11-29, fenix-08. Design: loopkit-lab docs/CGM_CLEANING.md (read it before changing this).
++//  Fenix fenix-08 v2 (2026-12-04): the reading cleaner, docs/CGM_CLEANING.md and docs/CGM_SITES.md.
+ //
+-//  Every realtime reading (about one a minute) goes through here before the forward throttle. The cleaner checks it
+-//  against the line through the last 15 minutes and against how fast a body can move, and returns the value Loop
+-//  should get. It is causal: only past and current readings are used, and nothing already produced is ever changed.
++//  Job: give Loop the real glucose, not sensor artifacts. It is judged on the data (every compression held at the
++//  real level, every real move untouched), not on what Loop then doses (Jeff 2026-12-04: "the cleaner ... is to have
++//  real clean data; the other stuff and algos is what has to use it").
+ //
+-//  - Inside the body limits the reading passes untouched (no smoothing lag on normal data).
+-//  - A single reading out of the limits that comes straight back is a blip: the line's value is used instead.
+-//  - A down step faster than a body can move that stays at the new level (compression) opens a hold: the value
+-//    keeps the raw shape shifted back by the step, so a slow real drift during the hold still shows.
+-//  - The matching up step releases the hold; anything left over walks out at the body rate (no jump).
+-//  - An up step with nothing open is a real rise and is followed at the rise limit until caught up.
+-//  - Safety: a hold never hides a real low (raw < 70 for 15 min or < 55 for 5 min ends it; 3 h backstop), a data gap
+-//    resets everything, and with too little history the raw value passes (stock behaviour, never more insulin).
++//  What a compression looks like in Jeff's minute data (11-29 -> 12-04, 7 events; real falls 5 events):
++//    - the reading falls faster than a body moves (>= 5 mg/dL/min over a few minutes, single minutes 6-25),
++//    - the sensor warms at the same time (pressure + body heat),
++//    - and it bounces straight back within 4-16 minutes.
++//  A real fall keeps going and the sensor doesn't heat up.
+ //
+-//  Pure value type with no I/O; the CGM manager owns one behind a lock.
++//  Rules (causal, one reading a minute; v1's line/step logic is gone: it read compressions as real falls and its
++//  holds were further from Abbott's own finalized value than the raw readings):
++//    open a hold when, against the highest reading of the last 5 minutes, the fall is >= `minFallRate` per minute and
++//      >= `minDrop`, the sensor temperature rose >= `minTempRise` above its value at that high, and both readings
++//      are >= `lowExit`.
++//      The held value is the reading where the fast part began (the last reading before minute-to-minute falls of
++//      >= `fastStep`), i.e. where the glucose really was.
++//    end the hold (the reading goes through as it is) when it is back within `rejoin` of the held value, or at once
++//      when: the reading goes below `lowExit` (a hold never hides a low); it keeps making new bottoms (> `newBottom`
++//      below the lowest so far) `newBottomAfter` or more after the hold opened (a compression bottoms out fast, a
++//      real fall keeps going); it hasn't started back up (>= bottom + `reboundRise`) within `reboundWithin`; the held
++//      value would be more than `maxOffset` above the reading; or after `maxHold` in all.
++//    after a hold ends, no new hold for `cooldown` (stops holds stacking on a stepped real fall).
++//    (review 2026-12-04: no slow walk-back any more; every release goes straight to the reading)
++//    no temperature, a data gap over `gapReset`, or readings out of order: the reading passes untouched.
+ //
+ 
+ import Foundation
+@@ -25,233 +36,134 @@ import Foundation
+ public struct LibreLoopCleaner {
+ 
+     public struct Config: Equatable {
+-        public var riseMax = 4.0                     // mg/dL per minute a body can rise
+-        public var fallMax = 5.0                     // mg/dL per minute a body can fall (11-28 crash ran ~4-5)
+-        public var slack = 3.0                       // sensor noise allowed on top, mg/dL
+-        public var lineWindow: TimeInterval = 15 * 60
+-        public var minLinePoints = 6
+-        public var confirmReadings = 3               // the drop plus 2 more readings at the new level = a step
+-        public var lowRaw = 70.0, lowMinutes = 15.0  // a hold ends if raw stays below these
+-        public var veryLowRaw = 55.0, veryLowMinutes = 5.0
+-        public var lowClearRaw = 75.0                // a low clock only restarts once raw is back to this (hysteresis)
+-        public var veryLowClearRaw = 60.0
+-        public var holdMax: TimeInterval = 3 * 3600
++        public var minFallRate = 5.0                  // mg/dL per minute, against the 5-min high
++        public var minDrop = 12.0                     // mg/dL
++        public var minTempRise = 30.0                 // sensor raw temperature units: highest after the 5-min high minus
++                                                      // the temperature at the high
++        public var fastStep = 7.0                     // mg/dL per minute: the "fast part" of the fall (6 started
++                                                      // holding the 12-04 21:15 step-down at ~6/min; 7 keeps 6 of 7)
++        public var lowExit = 90.0                     // never hold at or below this; a hold ends below it
++        public var rejoin = 15.0                      // back within this of the held value = the dip is over
++        public var newBottom = 3.0                    // a fresh low this far under the bottom ...
++        public var newBottomAfter: TimeInterval = 6 * 60   // ... this long after opening = a real fall: release
++        public var reboundRise = 8.0                  // must be this far off the bottom ...
++        public var reboundWithin: TimeInterval = 10 * 60   // ... within this, or it isn't a compression
++        public var maxOffset = 80.0                   // held value never more than this above the reading
++        public var maxHold: TimeInterval = 12 * 60    // a hold never lasts longer (Jeff's compressions: 8-10 min)
++        public var cooldown: TimeInterval = 15 * 60   // no new hold this soon after one ends
+         public var gapReset: TimeInterval = 10 * 60
+-        public var keep: TimeInterval = 60 * 60
++        public var keep: TimeInterval = 20 * 60
+         public init() {}
+     }
+ 
+     public enum Reason: String, Codable {
+-        case pass, noHistory, gapReset, blip, stepPending, holdOpened, hold, released, rising, catchingUp, fastFall, safetyLow, backstop
++        case pass, noHistory, gapReset, noTemperature, hold, rejoined, lowExit, newBottom, noRebound, tooDeep, maxHold, cooldown
+     }
+ 
+     public struct Output: Equatable {
+         public var value: Double
+         public var reason: Reason
+-        /// Value minus raw (0 when the reading passed).
++        /// value - raw
+         public var offset: Double
+-        /// Slope of the line, mg/dL per minute (nil without enough history).
++        /// kept for the mirror record (nil: v2 has no line)
+         public var slope: Double?
+     }
+ 
+     public let config: Config
+     public init(config: Config = Config()) { self.config = config }
+ 
+-    // MARK: state
+-
+-    private struct Point { let date: Date; let raw: Double; let clean: Double }
++    private struct Point { let date: Date; let raw: Double; let temp: Double? }
++    private struct Hold { let value: Double; let start: Date; var bottom: Double }
+     private var points: [Point] = []
+-    private var holdOffset: Double?                  // clean = raw + holdOffset while a hold is open
+-    private var holdStart: Date?
+-    private var walkTarget = false                   // after a release / safety end: walk the value back to raw
+-    private var pending: (date: Date, raw: Double, step: Double, count: Int)?
+-    private var lowSince: Date?
+-    private var fastFalling = false                  // in a real fall faster than the limit: follow raw
+-    private var veryLowSince: Date?
+-
+-    public var isHolding: Bool { holdOffset != nil }
++    private var hold: Hold?
++    private var lastHoldEnd: Date?
+ 
+-    // MARK: cleaning
++    public var isHolding: Bool { hold != nil }
+ 
++    /// Without a temperature the cleaner never holds (the reading passes).
+     public mutating func clean(raw: Double, at date: Date) -> Output {
+-        defer { trim(before: date.addingTimeInterval(-config.keep)) }
++        clean(raw: raw, at: date, temperature: nil)
++    }
++
++    public mutating func clean(raw: Double, at date: Date, temperature: Double?) -> Output {
+         guard raw.isFinite else { return Output(value: raw, reason: .pass, offset: 0, slope: nil) }
+         guard let last = points.last, date > last.date else {
+-            // first reading, or out of order / duplicate: pass and (re)start from here
+-            if points.last.map({ date <= $0.date }) ?? false { return Output(value: raw, reason: .pass, offset: 0, slope: nil) }
+-            return emit(raw: raw, value: raw, at: date, reason: .noHistory, slope: nil)
++            if points.isEmpty { points.append(Point(date: date, raw: raw, temp: temperature)) }
++            return Output(value: raw, reason: points.count <= 1 ? .noHistory : .pass, offset: 0, slope: nil)
+         }
+         if date.timeIntervalSince(last.date) > config.gapReset {
+-            reset()
+-            return emit(raw: raw, value: raw, at: date, reason: .gapReset, slope: nil)
++            points = [Point(date: date, raw: raw, temp: temperature)]; hold = nil; lastHoldEnd = nil
++            return Output(value: raw, reason: .gapReset, offset: 0, slope: nil)
+         }
+         let minutes = max(date.timeIntervalSince(last.date) / 60, 0.25)
+-        let slope = lineSlope(endingAt: date)
+-        trackLows(raw: raw, at: date)
+-
+-        // Safety first: a hold never hides a real low, and never runs forever.
+-        if holdOffset != nil {
+-            if lowEnded(at: date) { return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .safetyLow) }
+-            if let s = holdStart, date.timeIntervalSince(s) > config.holdMax {
+-                return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .backstop)
++        let previous = points
++        points.append(Point(date: date, raw: raw, temp: temperature))
++        let keep = config.keep                        // local copy: the closure must not read self while points changes
++        points.removeAll { date.timeIntervalSince($0.date) > keep }
++
++        if var h = hold {
++            let held = date.timeIntervalSince(h.start)
++            var end: Reason?
++            if raw < config.lowExit { end = .lowExit }
++            else if raw >= h.value - config.rejoin { end = .rejoined }
++            else if held >= config.newBottomAfter && raw < h.bottom - config.newBottom { end = .newBottom }
++            else if held >= config.reboundWithin && raw < h.bottom + config.reboundRise { end = .noRebound }
++            else if h.value - raw > config.maxOffset { end = .tooDeep }
++            else if held >= config.maxHold { end = .maxHold }
++            if let end {
++                hold = nil; lastHoldEnd = date
++                return Output(value: raw, reason: end, offset: 0, slope: nil)
+             }
++            h.bottom = min(h.bottom, raw)
++            hold = h
++            return Output(value: h.value, reason: .hold, offset: h.value - raw, slope: nil)
+         }
+ 
+-        // A compression that recovers gradually: never hold the value above where it already is. As raw climbs back,
+-        // the offset shrinks to the gap, and the hold ends when raw is back (review 2026-11-29).
+-        if let off = holdOffset {
+-            let gap = max(0, last.clean - raw)
+-            if gap < off {
+-                if gap < 0.5 {
+-                    holdOffset = nil; holdStart = nil; pending = nil
+-                    return emit(raw: raw, value: raw, at: date, reason: .released, slope: slope)
+-                }
+-                holdOffset = gap
+-            }
++        if let e = lastHoldEnd, date.timeIntervalSince(e) < config.cooldown {
++            return Output(value: raw, reason: .cooldown, offset: 0, slope: nil)
+         }
+-        let effective = raw + (holdOffset ?? 0)
+-        let move = effective - last.clean
+-        let upLimit = config.riseMax * minutes + config.slack
+-        let downLimit = config.fallMax * minutes + config.slack
+-        let predicted = slope.map { last.clean + $0 * minutes } ?? last.clean
+-
+-        // While a hold is open, an up step in the raw (uncompression) releases it.
+-        if let off = holdOffset, raw - last.raw > upLimit {
+-            let jump = raw - last.raw - config.riseMax * minutes
+-            let left = max(0, off - jump)
+-            holdOffset = nil; holdStart = nil; pending = nil
+-            walkTarget = left > 0.5
+-            let value = walkTarget ? clampToward(raw, from: last.clean, minutes: minutes) : raw
+-            return emit(raw: raw, value: value, at: date, reason: .released, slope: slope)
++        guard let temp = temperature, temp.isFinite, temp > 0 else {
++            return Output(value: raw, reason: .noTemperature, offset: 0, slope: nil)
+         }
+-
+-        // Walking back to raw after a release or a safety end: move at the body rate until caught up.
+-        if walkTarget && holdOffset == nil {
+-            if raw < config.veryLowRaw || lowEnded(at: date) {
+-                walkTarget = false
+-                return emit(raw: raw, value: raw, at: date, reason: .safetyLow, slope: slope)
+-            }
+-            let value = clampToward(raw, from: last.clean, minutes: minutes)
+-            if abs(value - raw) < 0.5 { walkTarget = false; return emit(raw: raw, value: raw, at: date, reason: .pass, slope: slope) }
+-            return emit(raw: raw, value: value, at: date, reason: .catchingUp, slope: slope)
++        // the highest reading of the last 5 minutes (before this one)
++        let window = previous.filter { date.timeIntervalSince($0.date) <= 5.5 * 60 }
++        guard let high = window.max(by: { $0.raw < $1.raw }) else {
++            return Output(value: raw, reason: .noHistory, offset: 0, slope: nil)
+         }
+-
+-        let inLimits = move <= upLimit && move >= -downLimit
+-        if inLimits {
+-            pending = nil
+-            fastFalling = false
+-            return emit(raw: raw, value: effective, at: date, reason: holdOffset == nil ? .pass : .hold, slope: slope)
+-        }
+-
+-        // Out of the body limits.
+-        guard slope != nil else {
+-            // not enough history to know where the line is: pass (stock)
+-            return emit(raw: raw, value: effective, at: date, reason: .noHistory, slope: nil)
+-        }
+-        if move > 0 {
+-            // a rise faster than the limit: a real rise (rebound, meal) or an up blip. Follow at the rise limit; a blip
+-            // that comes straight back never got far. (During a hold the release above handles the real up step.)
+-            let value = min(effective, last.clean + config.riseMax * minutes)
+-            pending = nil
+-            return emit(raw: raw, value: value, at: date, reason: holdOffset == nil ? .rising : .hold, slope: slope)
++        let since = date.timeIntervalSince(high.date) / 60
++        let drop = high.raw - raw
++        guard since >= 2, drop >= config.minDrop, drop / since >= config.minFallRate,
++              high.raw >= config.lowExit, raw >= config.lowExit else {
++            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
+         }
+-        // A drop faster than a body can fall (or any out-of-limit move during a hold).
+-        if fastFalling && holdOffset == nil {
+-            return emit(raw: raw, value: raw, at: date, reason: .fastFall, slope: slope)
++        // the sensor warmed up DURING the fall: highest temperature after the high vs the temperature at the high
++        // (review 2026-12-04: warming that happened before the fall must not count). No temperature at the high:
++        // the lowest of the 10 min up to it.
++        let tenAgo = date.addingTimeInterval(-10.5 * 60)
++        let afterTemps = points.filter { $0.date > high.date }.compactMap(\.temp).filter { $0 > 0 }
++        let reference = high.temp.flatMap { $0 > 0 ? $0 : nil }
++            ?? points.filter { $0.date >= tenAgo && $0.date <= high.date }.compactMap(\.temp).filter { $0 > 0 }.min()
++        guard let tMax = afterTemps.max(), let tRef = reference, tMax - tRef >= config.minTempRise else {
++            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
+         }
+-        if let p = pending, p.step < 0, raw < p.raw - downLimit {
+-            // It kept dropping fast after the first drop: not a compression (that drops then sits flat). Never mask a
+-            // real fall: follow the raw value now.
+-            pending = nil
+-            fastFalling = true
+-            if holdOffset == nil { return emit(raw: raw, value: raw, at: date, reason: .fastFall, slope: slope) }
+-            return endHold(raw: raw, at: date, last: last, minutes: minutes, slope: slope, reason: .fastFall)
++        // where the fast part began: walk back over minute-to-minute falls >= fastStep, not past the 5-min high
++        var base = raw
++        var i = points.count - 1
++        while i > 0, points[i - 1].date >= high.date {
++            let m = max(points[i].date.timeIntervalSince(points[i - 1].date) / 60, 0.5)
++            guard (points[i - 1].raw - points[i].raw) / m >= config.fastStep else { break }
++            i -= 1
++            base = points[i].raw
+         }
+-        if let p = pending, p.step < 0, abs(raw - p.raw) <= downLimit {
+-            let count = p.count + 1
+-            if count >= config.confirmReadings {
+-                // It stayed at the new level: a step (compression). Hold the line where it was before the step.
+-                // `predicted` follows the cleaned line, which already includes any open offset: add only the new step
+-                // (review 2026-11-29: `predicted - raw` counted an open offset twice on a second step).
+-                let off = predicted - effective
+-                holdOffset = (holdOffset ?? 0) + max(0, off)
+-                holdStart = holdStart ?? p.date
+-                pending = nil
+-                return emit(raw: raw, value: raw + holdOffset!, at: date, reason: .holdOpened, slope: slope)
+-            }
+-            pending = (p.date, p.raw, p.step, count)
+-            return emit(raw: raw, value: predicted, at: date, reason: .stepPending, slope: slope)
++        // only hold once the dip is already deeper than `rejoin` below where it started (otherwise the very next
++        // reading would count as "back"; the offline check on Jeff's data used this rule: 12-04 21:15 step stays raw)
++        guard base - raw >= config.minDrop, base - raw > config.rejoin else {
++            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
+         }
+-        // First reading of a possible step or blip: use the line for now.
+-        pending = (date, raw, move, 1)
+-        return emit(raw: raw, value: predicted, at: date, reason: .blip, slope: slope)
+-    }
+-
+-    // MARK: helpers
+-
+-    /// Ends a hold. A real low or a real fast fall goes to Loop at once (never walked down slowly); the backstop
+-    /// walks the value back to raw at the body rate.
+-    private mutating func endHold(raw: Double, at date: Date, last: Point, minutes: Double, slope: Double?, reason: Reason) -> Output {
+-        holdOffset = nil; holdStart = nil; pending = nil
+-        if reason == .safetyLow || reason == .fastFall {
+-            walkTarget = false
+-            return emit(raw: raw, value: raw, at: date, reason: reason, slope: slope)
++        guard base - raw <= config.maxOffset else {
++            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
+         }
+-        walkTarget = true
+-        let value = clampToward(raw, from: last.clean, minutes: minutes)
+-        if abs(value - raw) < 0.5 { walkTarget = false }
+-        return emit(raw: raw, value: value, at: date, reason: reason, slope: slope)
+-    }
+-
+-    private func clampToward(_ target: Double, from current: Double, minutes: Double) -> Double {
+-        if target < current { return max(target, current - config.fallMax * minutes) }
+-        return min(target, current + config.riseMax * minutes)
+-    }
+-
+-    private mutating func trackLows(raw: Double, at date: Date) {
+-        // Start the clock below the threshold; only clear it once raw is clearly back up, so a real low hovering
+-        // around 70 cannot keep restarting it (review 2026-11-29).
+-        if raw < config.lowRaw { lowSince = lowSince ?? date } else if raw >= config.lowClearRaw { lowSince = nil }
+-        if raw < config.veryLowRaw { veryLowSince = veryLowSince ?? date } else if raw >= config.veryLowClearRaw { veryLowSince = nil }
+-    }
+-
+-    private func lowEnded(at date: Date) -> Bool {
+-        if let s = lowSince, date.timeIntervalSince(s) >= config.lowMinutes * 60 { return true }
+-        if let s = veryLowSince, date.timeIntervalSince(s) >= config.veryLowMinutes * 60 { return true }
+-        return false
+-    }
+-
+-    /// Theil–Sen slope (median of pairwise slopes) through the cleaned values of the last `lineWindow`, per minute.
+-    /// Robust to a single bad point; nil with fewer than `minLinePoints` readings.
+-    private func lineSlope(endingAt date: Date) -> Double? {
+-        let w = points.filter { date.timeIntervalSince($0.date) <= config.lineWindow }
+-        guard w.count >= config.minLinePoints else { return nil }
+-        var slopes: [Double] = []
+-        slopes.reserveCapacity(w.count * (w.count - 1) / 2)
+-        for i in 0..<w.count {
+-            for j in (i + 1)..<w.count {
+-                let dt = w[j].date.timeIntervalSince(w[i].date) / 60
+-                if dt > 0.25 { slopes.append((w[j].clean - w[i].clean) / dt) }
+-            }
+-        }
+-        guard !slopes.isEmpty else { return nil }
+-        slopes.sort()
+-        let n = slopes.count
+-        return n % 2 == 1 ? slopes[n / 2] : (slopes[n / 2 - 1] + slopes[n / 2]) / 2
+-    }
+-
+-    private mutating func emit(raw: Double, value: Double, at date: Date, reason: Reason, slope: Double?) -> Output {
+-        let v = value.isFinite ? value : raw
+-        points.append(Point(date: date, raw: raw, clean: v))
+-        return Output(value: v, reason: reason, offset: v - raw, slope: slope)
+-    }
+-
+-    private mutating func trim(before cutoff: Date) {
+-        if let i = points.firstIndex(where: { $0.date >= cutoff }), i > 0 { points.removeFirst(i) }
+-    }
+-
+-    private mutating func reset() {
+-        points.removeAll(); holdOffset = nil; holdStart = nil; pending = nil; walkTarget = false; fastFalling = false
+-        lowSince = nil; veryLowSince = nil
++        hold = Hold(value: base, start: date, bottom: raw)
++        return Output(value: base, reason: .hold, offset: base - raw, slope: nil)
+     }
+ }
+diff --git a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+index a000209..4304f7c 100644
+--- a/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
++++ b/LibreLoop/LibreLoop/Pairing/LibreLoopCGMManager+Pairing.swift
+@@ -669,13 +669,16 @@ extension LibreLoopCGMManager {
+         case nil:          loopCondition = nil
+         }
+ 
++        // fenix-11: while the cleaner holds a compression dip, Loop gets the held value with no trend (the sensor's
++        // own arrow would say "falling fast" next to a steady value)
++        let sendHeld = state.sendCleanedReadings && abs(cleaned.offset) >= 0.5
+         let newSample = NewGlucoseSample(
+             date: sample.date,
+             quantity: LoopQuantity(unit: .milligramsPerDeciliter,
+                                    doubleValue: state.sendCleanedReadings ? cleaned.value : sample.valueMgDL),
+             condition: loopCondition,
+-            trend: Self.mapTrend(sample.trend),
+-            trendRate: sample.rateOfChangeMgDLPerMinute.map {
++            trend: sendHeld ? nil : Self.mapTrend(sample.trend),
++            trendRate: sendHeld ? nil : sample.rateOfChangeMgDLPerMinute.map {
+                 LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: $0)
+             },
+             isDisplayOnly: isDisplayOnly,
+diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+index 2b1d563..bda389d 100644
+--- a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
++++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+@@ -2,7 +2,9 @@
+ //  LibreLoopCleanerTests.swift
+ //  LibreLoopTests
+ //
+-//  Fenix fenix-08 (2026-11-29): the reading cleaner, docs/CGM_CLEANING.md.
++//  Fenix fenix-08 v2 (2026-12-04): the reading cleaner, judged on the data. The sequences are Jeff's own minute
++//  readings (minute, mg/dL, sensor raw temperature) from the LibreLoop minute mirror, 11-29 -> 12-04
++//  (analysis/cgm/cleaner_v2.py found the same holds offline).
+ //
+ 
+ import XCTest
+@@ -11,170 +13,148 @@ import XCTest
+ final class LibreLoopCleanerTests: XCTestCase {
+ 
+     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
++    typealias R = (Int, Double, Double?)
+ 
+-    /// Feed one reading a minute; returns the outputs.
+-    private func run(_ values: [Double], cleaner: inout LibreLoopCleaner, start: Int = 0) -> [LibreLoopCleaner.Output] {
+-        values.enumerated().map { i, v in cleaner.clean(raw: v, at: t0.addingTimeInterval(Double(start + i) * 60)) }
++    private func run(_ seq: [R], cleaner: inout LibreLoopCleaner) -> [(min: Int, raw: Double, out: LibreLoopCleaner.Output)] {
++        seq.map { m, v, temp in (m, v, cleaner.clean(raw: v, at: t0.addingTimeInterval(Double(m) * 60), temperature: temp)) }
+     }
+ 
+-    private func steady(_ v: Double, _ n: Int, slope: Double = 0) -> [Double] { (0..<n).map { v + Double($0) * slope } }
+-
+-    func testNormalReadingsPassUntouched() {
++    private func assertCompression(_ seq: [R], heldAtLeast: Double, file: StaticString = #filePath, line: UInt = #line) {
+         var c = LibreLoopCleaner()
+-        let raw = steady(120, 30, slope: -1.2) + steady(84, 20, slope: 2.5)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertEqual(out.map(\.value), raw, "readings inside the body limits are never changed (no lag)")
+-        XCTAssertFalse(out.contains { $0.reason != .pass && $0.reason != .noHistory })
++        let out = run(seq, cleaner: &c)
++        guard let first = out.firstIndex(where: { $0.out.reason == .hold }) else {
++            return XCTFail("the compression was not held", file: file, line: line)
++        }
++        let held = out.filter { $0.out.reason == .hold }
++        XCTAssertTrue(held.allSatisfy { $0.out.value >= heldAtLeast }, "held too low: \(held.map { Int($0.out.value) })", file: file, line: line)
++        // over the dip Loop never sees the bottom: from the first held minute until it rejoins
++        let end = out[first...].firstIndex(where: { $0.out.reason != .hold }) ?? out.count - 1
++        let dip = out[first...end]
++        XCTAssertGreaterThan(dip.map(\.out.value).min()!, dip.map(\.raw).min()! + 15, file: file, line: line)
++        XCTAssertEqual(out[end].out.reason, .rejoined, "a compression ends by the readings coming back", file: file, line: line)
++        // the cleaner never pushes a reading down, and it ends back on the readings
++        XCTAssertTrue(out.allSatisfy { $0.out.value >= $0.raw - 0.01 }, file: file, line: line)
++        XCTAssertEqual(out.last!.out.value, out.last!.raw, accuracy: 0.01, file: file, line: line)
+     }
+ 
+-    func testOneReadingSpikeIsHeldAtTheLine() {
++    private func assertUntouched(_ seq: [R], file: StaticString = #filePath, line: UInt = #line) {
+         var c = LibreLoopCleaner()
+-        var raw = steady(100, 20)
+-        raw.append(75)                 // one bad reading
+-        raw += steady(100, 5)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertEqual(out[20].reason, .blip)
+-        XCTAssertEqual(out[20].value, 100, accuracy: 0.5)
+-        XCTAssertEqual(out[21].value, 100, accuracy: 0.5)
+-        XCTAssertEqual(out[21].reason, .pass)
++        let out = run(seq, cleaner: &c)
++        for o in out {
++            XCTAssertEqual(o.out.value, o.raw, accuracy: 0.01, "minute \(o.min) changed (\(o.out.reason))", file: file, line: line)
++        }
+     }
+ 
+-    func testCompressionIsHeldThenReleased() {
+-        var c = LibreLoopCleaner()
+-        var raw = steady(110, 20)
+-        raw += steady(85, 25, slope: -0.2)  // compression: -25 at once, then sits with a slow drift (above 70)
+-        raw += steady(105, 10)              // uncompresses
+-        let out = run(raw, cleaner: &c)
+-        let hold = out[20..<45]
+-        XCTAssertTrue(hold.allSatisfy { $0.value > 103 }, "Loop never sees the compression drop: \(hold.map { Int($0.value) })")
+-        XCTAssertTrue(out[24...44].contains { $0.reason == .hold || $0.reason == .holdOpened })
+-        // the slow real drift inside the compression still shows, shifted
+-        XCTAssertLessThan(out[44].value, out[25].value)
+-        // released on the up step, and lands on the readings within a few minutes without a jump
+-        XCTAssertTrue(out[45...].contains { $0.reason == .released })
+-        XCTAssertEqual(out.last!.value, 105, accuracy: 0.5)
+-        for i in 45..<out.count { XCTAssertLessThan(abs(out[i].value - out[i - 1].value), 9) }
+-    }
+-
+-    func testRealFallAtBodyRatePasses() {
+-        var c = LibreLoopCleaner()
+-        let raw = steady(250, 20, slope: -1) + steady(230, 30, slope: -4.5)   // the 11-28 crash shape
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertEqual(out.map(\.value), raw)
++    // MARK: compressions (V dip + sensor warming)
++
++    func testCompression_11_29_20_08() {
++        assertCompression([(0, 138, 2691), (1, 138, 2702), (2, 139, 2706), (3, 140, 2700), (4, 141, 2701), (5, 144, 2703), (6, 146, 2707), (7, 148, 2703), (8, 151, 2705), (9, 152, 2708), (10, 154, 2709), (11, 154, 2716), (12, 155, 2714), (13, 156, 2708), (14, 159, 2704), (15, 163, 2702), (16, 166, 2695), (17, 168, 2692), (18, 169, 2677), (19, 173, 2700), (20, 174, 2716), (21, 171, 2733), (22, 162, 2750), (23, 150, 2760), (24, 139, 2768), (25, 132, 2760), (26, 130, 2758), (27, 133, 2751), (28, 139, 2753), (29, 146, 2752), (30, 152, 2745), (31, 157, 2756), (32, 162, 2768), (33, 164, 2768), (34, 160, 2771), (35, 159, 2768), (36, 162, 2758), (37, 167, 2772), (38, 171, 2780), (39, 173, 2785), (40, 170, 2771)], heldAtLeast: 160)
+     }
+ 
+-    func testFallFasterThanTheLimitIsNeverMasked() {
+-        var c = LibreLoopCleaner()
+-        let raw = steady(200, 20) + steady(188, 12, slope: -12)   // keeps dropping 12/min
+-        let out = run(raw, cleaner: &c)
+-        // after the first reading the cleaner follows the raw fall
+-        for i in 21..<out.count { XCTAssertEqual(out[i].value, raw[i], accuracy: 0.01, "minute \(i)") }
+-        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5)
+-        XCTAssertTrue(out.contains { $0.reason == .fastFall })
++    func testCompression_11_29_21_24() {
++        assertCompression([(0, 188, 3024), (1, 190, 3033), (2, 191, 3039), (3, 183, 3047), (4, 179, 3054), (5, 178, 3060), (6, 178, 3067), (7, 177, 3076), (8, 178, 3084), (9, 178, 3091), (10, 179, 3098), (11, 179, 3105), (12, 180, 3114), (13, 181, 3124), (14, 181, 3136), (15, 181, 3141), (16, 180, 3143), (17, 180, 3148), (18, 182, 3170), (19, 185, 3179), (20, 186, 3195), (21, 181, 3209), (22, 172, 3223), (23, 162, 3230), (24, 152, 3239), (25, 145, 3251), (26, 139, 3260), (27, 135, 3263), (28, 134, 3265), (29, 134, 3220), (30, 141, 3161), (31, 153, 3166), (32, 169, 3154), (33, 178, 3143), (34, 184, 3160), (35, 188, 3173), (36, 190, 3183)], heldAtLeast: 170)
+     }
+ 
+-    func testRealLowEndsAHold() {
+-        var c = LibreLoopCleaner()
+-        let raw = steady(90, 20) + steady(62, 40)    // drop then stays low: after 15 min below 70 the hold ends
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertTrue(out.contains { $0.reason == .safetyLow })
+-        XCTAssertEqual(out.last!.value, 62, accuracy: 0.5, "a real low reaches Loop")
+-        let firstLowAt = out.indices.first { out[$0].value < 70 }!
+-        XCTAssertLessThanOrEqual(firstLowAt - 20, 16, "hidden for at most 15 min, then shown at once")
++    func testCompression_11_29_23_36() {
++        assertCompression([(0, 168, 3018), (1, 169, 3015), (2, 170, 3012), (3, 171, 3013), (4, 172, 3022), (5, 173, 3022), (6, 175, 3027), (7, 176, 3027), (8, 177, 3031), (9, 176, 3047), (10, 175, 3039), (11, 176, 3017), (12, 178, 3000), (13, 182, 3020), (14, 184, 2978), (15, 184, 3020), (16, 184, 3045), (17, 184, 3072), (18, 177, 3097), (19, 167, 3126), (20, 154, 3152), (21, 139, 3184), (22, 129, 3209), (23, 122, 3236), (24, 117, 3254), (25, 113, 3253), (26, 111, 3255), (27, 117, 3251), (28, 136, 3259), (29, 156, 3268), (30, 172, 3274), (31, 182, 3282), (32, 188, 3242), (33, 193, 3231), (34, 195, 3264)], heldAtLeast: 170)
+     }
+ 
+-    func testVeryLowEndsAHoldFaster() {
+-        var c = LibreLoopCleaner()
+-        let raw = steady(75, 20) + steady(50, 20)
+-        let out = run(raw, cleaner: &c)
+-        let firstBelow55 = out.indices.first { out[$0].value < 55 }!
+-        XCTAssertLessThanOrEqual(firstBelow55 - 20, 6)
++    /// A slow V (209 -> 153 over ~15 min, about 3.7/min, the sensor cooling then warming late): a body can move this
++    /// fast, so the cleaner leaves it alone (decided 2026-12-04: it only touches what a body can't do).
++    func testSlowV_12_02_23_03_withDataGap_isUntouched() {
++        assertUntouched([(0, 225, 3394), (1, 225, 3442), (2, 226, 3391), (3, 223, 3480), (4, 215, 3534), (10, 207, 3540), (11, 212, 3448), (12, 217, 3420), (13, 218, 3379), (14, 217, 3350), (15, 213, 3338), (16, 209, 3326), (17, 207, 3265), (18, 205, 3219), (19, 202, 3184), (20, 199, 3146), (21, 194, 3156), (22, 190, 3130), (23, 185, 3155), (24, 173, 3161), (25, 167, 3108), (26, 164, 3117), (27, 164, 3156), (28, 164, 3172), (29, 162, 3194), (30, 158, 3227), (31, 155, 3254), (32, 153, 3281), (33, 154, 3282), (34, 156, 3271), (35, 157, 3276), (36, 159, 3259), (37, 157, 3276), (38, 157, 3269), (39, 166, 3264), (40, 171, 3245), (41, 174, 3270), (42, 175, 3296), (43, 178, 3315), (44, 180, 3306), (45, 182, 3283)])
+     }
+ 
+-    func testRiseAfterALowIsFollowedNotHeldDown() {
+-        var c = LibreLoopCleaner()
+-        let raw = steady(65, 20) + steady(80, 20, slope: 3)   // rescue carbs: +15 then climbing 3/min
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertFalse(out.contains { $0.reason == .holdOpened })
+-        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5, "caught up with the real rise")
+-        XCTAssertTrue(out.contains { $0.reason == .rising })
++    // MARK: real moves are never touched
++
++    func testRealCrashTo49_12_04_isUntouched() {
++        assertUntouched([(0, 180, 2934), (1, 181, 2925), (2, 180, 2927), (3, 180, 2935), (4, 179, 2921), (5, 178, 2922), (6, 177, 2922), (7, 177, 2916), (8, 179, 2912), (9, 179, 2913), (10, 174, 2913), (11, 171, 2899), (12, 169, 2874), (13, 168, 2876), (14, 166, 2888), (15, 164, 2889), (16, 161, 2897), (17, 157, 2896), (18, 153, 2905), (19, 151, 2897), (20, 151, 2896), (21, 149, 2904), (22, 145, 2906), (23, 141, 2906), (24, 137, 2901), (25, 125, 2891), (26, 118, 2892), (27, 112, 2899), (28, 106, 2888), (29, 101, 2898), (30, 96, 2896), (31, 92, 2899), (32, 89, 2909), (33, 85, 2921), (34, 82, 2916), (35, 79, 2911), (36, 77, 2905), (37, 74, 2894), (38, 71, 2881), (39, 68, 2874), (40, 60, 2877), (41, 56, 2871)])
+     }
+ 
+-    func testGapResetsAndPassesRaw() {
+-        var c = LibreLoopCleaner()
+-        _ = run(steady(100, 20), cleaner: &c)
+-        let out = run([140, 141, 142], cleaner: &c, start: 40)   // 20-minute gap
+-        XCTAssertEqual(out[0].reason, .gapReset)
+-        XCTAssertEqual(out.map(\.value), [140, 141, 142])
++    func testRealFall_12_04_18_14_isUntouched() {
++        assertUntouched([(0, 208, 2889), (1, 207, 2883), (2, 205, 2893), (3, 203, 2888), (4, 198, 2891), (5, 194, 2889), (6, 191, 2887), (7, 189, 2885), (8, 189, 2883), (9, 190, 2878), (10, 191, 2876), (11, 191, 2874), (12, 191, 2872), (13, 189, 2867), (14, 190, 2867), (15, 191, 2865), (16, 192, 2862), (17, 193, 2857), (18, 195, 2870), (19, 198, 2854), (20, 200, 2850), (21, 197, 2852), (23, 184, 2859), (24, 177, 2868), (25, 173, 2873), (26, 169, 2876), (27, 165, 2878), (28, 162, 2880), (29, 162, 2877), (30, 165, 2870), (31, 168, 2876), (32, 168, 2877)])
+     }
+ 
+-    func testWithTooLittleHistoryRawPasses() {
+-        var c = LibreLoopCleaner()
+-        let out = run([100, 101, 60, 61], cleaner: &c)
+-        XCTAssertEqual(out.map(\.value), [100, 101, 60, 61], "no line yet: stock behaviour")
++    func testStepDownThenFlat_12_04_21_15_isUntouched() {
++        assertUntouched([(0, 260, 2855), (1, 261, 2860), (2, 256, 2859), (3, 249, 2854), (4, 244, 2851), (5, 240, 2851), (6, 239, 2849), (7, 238, 2846), (8, 238, 2837), (9, 239, 2833), (10, 240, 2837), (11, 240, 2842), (12, 237, 2810), (13, 237, 2793), (14, 240, 2799), (15, 243, 2795), (16, 244, 2775), (17, 241, 2789), (18, 235, 2803), (19, 229, 2811), (20, 222, 2814), (21, 217, 2823), (22, 216, 2825), (23, 216, 2820), (24, 217, 2831), (25, 217, 2837), (26, 217, 2833), (27, 216, 2830), (28, 216, 2831), (29, 217, 2826), (30, 217, 2823)])
++    }
++
++    func testSlowSlideWithoutRebound_11_30_02_20_isUntouched() {
++        assertUntouched([(0, 148, 3426), (1, 147, 3427), (2, 146, 3428), (3, 145, 3429), (4, 144, 3431), (5, 144, 3432), (6, 145, 3433), (7, 147, 3433), (8, 147, 3434), (9, 147, 3435), (10, 146, 3435), (11, 145, 3436), (12, 144, 3435), (16, 151, 3318), (17, 155, 3293), (18, 157, 3269), (19, 156, 3274), (20, 152, 3299), (21, 147, 3321), (22, 142, 3340), (23, 138, 3357), (24, 133, 3369), (25, 127, 3378), (26, 122, 3386), (27, 117, 3390), (28, 113, 3343), (29, 112, 3331), (30, 114, 3327), (31, 120, 3337), (32, 126, 3350), (33, 131, 3357), (34, 133, 3361), (35, 133, 3365)])
+     }
+ 
+-    func testBackstopEndsALongHold() {
++    // MARK: fail-safe rules
++
++    func testNoTemperatureNeverHolds() {
+         var c = LibreLoopCleaner()
+-        let raw = steady(120, 20) + steady(95, 200)   // compression that never releases (stays above 70)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertTrue(out.contains { $0.reason == .backstop })
+-        XCTAssertEqual(out.last!.value, 95, accuracy: 0.5)
++        let seq: [R] = [(0, 184, nil), (1, 184, nil), (2, 184, nil), (3, 177, nil), (4, 154, nil), (5, 129, nil), (6, 117, nil), (7, 140, nil)]
++        XCTAssertTrue(run(seq, cleaner: &c).allSatisfy { $0.out.value == $0.raw })
+     }
+ 
+-    func testNonFiniteAndOutOfOrderPass() {
++    func testAHoldNeverHidesALow() {
+         var c = LibreLoopCleaner()
+-        _ = run(steady(100, 10), cleaner: &c)
+-        XCTAssertEqual(c.clean(raw: 90, at: t0).value, 90)        // older than the last reading
+-        XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(3600)).value.isNaN)
++        // fast warm dip from 150 that keeps going into the 80s: the hold ends the moment the reading is below 90
++        let seq: [R] = [(0, 150, 3000), (1, 150, 3000), (2, 150, 3010), (3, 149, 3020), (4, 140, 3060), (5, 128, 3090),
++                        (6, 115, 3100), (7, 104, 3110), (8, 95, 3115), (9, 88, 3118), (10, 84, 3120)]
++        let out = run(seq, cleaner: &c)
++        XCTAssertTrue(out.contains { $0.out.reason == .hold })
++        for o in out where o.raw < 90 { XCTAssertEqual(o.out.value, o.raw, accuracy: 0.01, "minute \(o.min)") }
++        XCTAssertTrue(out.allSatisfy { $0.out.value - $0.raw <= 80 })
+     }
+-}
+ 
+-extension LibreLoopCleanerTests {
+-    /// A compression that drops below 70 is only held for 15 minutes (safety), then Loop sees it.
+-    func testCompressionBelow70IsHeldOnly15Minutes() {
++    /// Review 2026-12-04 (B1): a REAL steady fall of 7/min with the sensor warming (shower, exercise, blanket) must
++    /// not be held for long or far: it keeps making new bottoms, so the hold ends 6 min after it opened.
++    func testWarmRealFallIsReleasedQuickly() {
+         var c = LibreLoopCleaner()
+-        let raw = steady(95, 20) + steady(66, 40)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertTrue(out[20...30].allSatisfy { $0.value > 85 })
+-        XCTAssertEqual(out.last!.value, 66, accuracy: 0.5)
++        var seq: [R] = [(0, 200, 3000), (1, 200, 3000), (2, 200, 3000)]
++        for m in 3...18 { seq.append((m, 200 - 7 * Double(m - 2), 3000 + 10 * Double(m - 2))) }
++        let out = run(seq, cleaner: &c)
++        let held = out.filter { $0.out.reason == .hold }
++        XCTAssertLessThanOrEqual(held.count, 6, "held \(held.count) minutes")
++        XCTAssertTrue(out.contains { $0.out.reason == .newBottom })
++        XCTAssertTrue(out.allSatisfy { $0.out.value - $0.raw <= 80 })
++        if let end = out.firstIndex(where: { $0.out.reason == .newBottom }) {
++            for o in out[end...] { XCTAssertEqual(o.out.value, o.raw, accuracy: 0.01, "minute \(o.min) after release") }
++        }
+     }
+-}
+ 
+-extension LibreLoopCleanerTests {
+-    /// Review 2026-11-29 #1: a second down step during a hold adds only that step, never the open offset again.
+-    func testSecondStepDoesNotDoubleTheOffset() {
++    /// Review (S2): warming that happened BEFORE the fall doesn't count as compression.
++    func testWarmingBeforeTheFallDoesNotCount() {
+         var c = LibreLoopCleaner()
+-        let raw = steady(120, 20) + steady(95, 10) + steady(72, 10)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertTrue(out.allSatisfy { $0.value <= 121 }, "never above the pre-step line: \(out.map { Int($0.value) })")
++        let seq: [R] = [(0, 180, 3000), (1, 180, 3030), (2, 181, 3060), (3, 182, 3100), (4, 175, 3100), (5, 165, 3100),
++                        (6, 152, 3099), (7, 140, 3098), (8, 150, 3097), (9, 168, 3096)]
++        XCTAssertTrue(run(seq, cleaner: &c).allSatisfy { $0.out.value == $0.raw })
+     }
+ 
+-    /// Review #2: a compression that recovers gradually releases; the value never stays above raw once raw is back.
+-    func testGradualRecoveryReleases() {
++    /// Review (S3): no new hold within the cool-down after one ends (a stepped real fall can't be held step by step).
++    func testNoSecondHoldDuringCooldown() {
+         var c = LibreLoopCleaner()
+-        let raw = steady(110, 20) + steady(85, 10) + steady(85, 6, slope: 5) + steady(115, 15)
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertTrue(out[20...].allSatisfy { $0.value <= 116 }, "\(out.map { Int($0.value) })")
+-        XCTAssertEqual(out.last!.value, raw.last!, accuracy: 0.5)
+-        XCTAssertFalse(c.isHolding)
++        var seq: [R] = [(0, 184, 3000), (1, 184, 3000), (2, 184, 3000), (3, 177, 3030), (4, 162, 3060), (5, 140, 3090),
++                        (6, 120, 3100), (7, 140, 3105), (8, 175, 3110), (9, 182, 3110)]           // compression, rejoins
++        seq += [(10, 182, 3110), (11, 182, 3110), (12, 175, 3140), (13, 160, 3170), (14, 145, 3200), (15, 140, 3210)]
++        let out = run(seq, cleaner: &c)
++        XCTAssertTrue(out[..<10].contains { $0.out.reason == .hold })
++        XCTAssertTrue(out[10...].allSatisfy { $0.out.value == $0.raw }, "\(out[10...].map { ($0.min, $0.out.reason) })")
+     }
+ 
+-    /// Review #3: a real low hovering 66-72 still ends the hold within ~15 min (the clock is not restarted by a 71).
+-    func testLowHoveringAround70EndsTheHold() {
++    func testAHoldNeverLastsLongerThanTheLimit() {
+         var c = LibreLoopCleaner()
+-        let hover: [Double] = (0..<40).map { $0 % 3 == 2 ? 72 : 66 }
+-        let raw = steady(95, 20) + hover
+-        let out = run(raw, cleaner: &c)
+-        let shown = out.indices.first { $0 >= 20 && out[$0].value < 75 }!
+-        XCTAssertLessThanOrEqual(shown - 20, 16, "\(out.map { Int($0.value) })")
++        // dip that sits just under the rejoin line with small wiggles (never a new bottom, keeps "rebounding")
++        var seq: [R] = [(0, 200, 3000), (1, 200, 3000), (2, 200, 3000), (3, 193, 3040), (4, 178, 3080), (5, 165, 3100)]
++        for m in 6...30 { seq.append((m, m % 2 == 0 ? 176 : 180, 3100)) }
++        let out = run(seq, cleaner: &c)
++        let held = out.filter { $0.out.reason == .hold }
++        XCTAssertFalse(held.isEmpty)
++        XCTAssertLessThanOrEqual(held.count, 13, "a hold is at most 12 minutes")
++        XCTAssertEqual(out.last!.out.value, out.last!.raw, accuracy: 0.01)
+     }
+ 
+-    /// Review #4: walking back after the backstop never masks a very low reading.
+-    func testVeryLowDuringWalkBackShowsAtOnce() {
++    func testGapResetsAndOutOfOrderPasses() {
+         var c = LibreLoopCleaner()
+-        let raw = steady(120, 20) + steady(95, 182) + [50, 50]
+-        let out = run(raw, cleaner: &c)
+-        XCTAssertEqual(out.last!.value, 50, accuracy: 0.5)
++        _ = run([(0, 120, 3000), (1, 121, 3000)], cleaner: &c)
++        let gap = c.clean(raw: 150, at: t0.addingTimeInterval(30 * 60), temperature: 3000)
++        XCTAssertEqual(gap.reason, .gapReset)
++        XCTAssertEqual(c.clean(raw: 90, at: t0, temperature: 3000).value, 90)
++        XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(31 * 60), temperature: 3000).value.isNaN)
+     }
+ }
+diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+index 8004b50..87d81ea 100644
+--- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
++++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+@@ -94,7 +94,7 @@ struct LibreLoopSettingsView: View {
+             }
+             Button(LocalizedString("Cancel", comment: "Cancel button"), role: .cancel) { }
+         } message: {
+-            Text(String(format: LocalizedString("%1$@ will get each reading after it is checked against the last 15 minutes: one-off spikes and compression drops are held at the line, real rises and falls pass. A real low is never hidden for more than 15 minutes (5 minutes below 55). Turn on only after the replay on your own readings has passed.", comment: "Fenix: cleaned readings confirmation message (1: appName)"), appName))
++            Text(String(format: LocalizedString("%1$@ will get each reading after it is checked for compression: a fall faster than a body can move, with the sensor warming up (lying on it), is held at the level before the dip until the readings come back. A hold never lasts more than 12 minutes, ends at once if the readings keep falling or don't start back up, and any reading below 90 always goes through as it is. Real rises and falls pass untouched.", comment: "Fenix: cleaned readings confirmation message (1: appName)"), appName))
+         }
+         .onAppear { viewModel.subscribe() }
+         .onDisappear { viewModel.unsubscribe() }
+@@ -595,7 +595,7 @@ struct LibreLoopSettingsView: View {
+                 }
+             ))
+             Text(viewModel.sendCleanedReadingsEnabled
+-                 ? String(format: LocalizedString("On: %1$@ gets each reading after spikes and compression drops are held at the recent line.", comment: "Fenix: cleaned readings footer when on (1: appName)"), appName)
++                 ? String(format: LocalizedString("On: %1$@ gets each reading with compression dips held at the level before the dip.", comment: "Fenix: cleaned readings footer when on (1: appName)"), appName)
+                  : String(format: LocalizedString("Off: %1$@ gets the sensor's readings as they are (standard). The cleaned value is still worked out and recorded.", comment: "Fenix: cleaned readings footer when off (1: appName)"), appName))
+                 .font(.caption)
+                 .foregroundStyle(viewModel.sendCleanedReadingsEnabled ? .orange : .secondary)
