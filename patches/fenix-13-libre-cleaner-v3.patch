@@ -3,8 +3,8 @@ body get from the line through the recent real readings to this reading? Yes -> 
 jitter); no -> Loop's number heads for the reading only at a body's speed (up 3.5/min, down 5/min, 10/min below 90), so
 a spike or dip is slowed and a real fall or low comes through. Same switch "Send cleaned readings", new key (starts OFF).
 Sensor LO readings are never cleaned. Python reference: loopkit-lab analysis/cgm/cleaner_v3_ref.py; exact mirror
-(mirror_check.py, 137k minutes incl. clock steps, 0 mismatches). LibreLoopCleanerTests 17/17 on swift 6.1.
-Independent review 2026-12-05: B1 + SF1-4 fixed. Minute mirror field cleanSlope now holds the line value.
+(mirror_check.py, 137k minutes incl. clock steps, 0 mismatches). LibreLoopCleanerTests 18/18 on swift 6.1.
+Independent review 2026-12-05: B1 + SF1-4 fixed; re-check: below 90, a falling line is followed at once. Minute mirror field cleanSlope now holds the line value.
 
 diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
 index 5e6584d..5f07252 100644
@@ -30,10 +30,10 @@ index 5e6584d..5f07252 100644
          if mirrorFullSensorData {
              raw["fenixMirrorFullSensorData"] = true
 diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
-index 833e18e..2f9a535 100644
+index 833e18e..8ee778e 100644
 --- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
 +++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
-@@ -2,33 +2,26 @@
+@@ -2,33 +2,27 @@
  //  LibreLoopCleaner.swift
  //  LibreLoop
  //
@@ -81,12 +81,13 @@ index 833e18e..2f9a535 100644
 +//    4 A SUSPECT STRETCH ENDS BY LOGIC: readings come back to the line, or the suspect readings agree with each other
 +//      (4 in a row on their own line within 4, rising <= 3.5 or falling <= 5; below 90: 3 in a row) at a level a body
 +//      could have reached from the last good line in the time since.
-+//    5 A reading judged real is never held above on the way down.
++//    5 A reading judged real is never held above on the way down; below 90, readings whose own line keeps falling
++//      (2/min or more over the last 5) are followed at once.
 +//    7 a data gap over 10 minutes, a clock step back over a minute, or no good reading in 30: start fresh.
  //
  
  import Foundation
-@@ -36,28 +29,23 @@ import Foundation
+@@ -36,28 +30,23 @@ import Foundation
  public struct LibreLoopCleaner {
  
      public struct Config: Equatable {
@@ -128,7 +129,7 @@ index 833e18e..2f9a535 100644
      }
  
      public struct Output: Equatable {
-@@ -65,105 +53,158 @@ public struct LibreLoopCleaner {
+@@ -65,105 +54,164 @@ public struct LibreLoopCleaner {
          public var reason: Reason
          /// value - raw
          public var offset: Double
@@ -210,10 +211,21 @@ index 833e18e..2f9a535 100644
 -
 -        if let e = lastHoldEnd, date.timeIntervalSince(e) < config.cooldown {
 -            return Output(value: raw, reason: .cooldown, offset: 0, slope: nil)
-+            return Output(value: y, reason: .duplicate, offset: 0, slope: nil)
-         }
+-        }
 -        guard let temp = temperature, temp.isFinite, temp > 0 else {
 -            return Output(value: raw, reason: .noTemperature, offset: 0, slope: nil)
+-        }
+-        // the highest reading of the last 5 minutes (before this one)
+-        let window = previous.filter { date.timeIntervalSince($0.date) <= 5.5 * 60 }
+-        guard let high = window.max(by: { $0.raw < $1.raw }) else {
+-            return Output(value: raw, reason: .noHistory, offset: 0, slope: nil)
++            return Output(value: y, reason: .duplicate, offset: 0, slope: nil)
+         }
+-        let since = date.timeIntervalSince(high.date) / 60
+-        let drop = high.raw - raw
+-        guard since >= 2, drop >= config.minDrop, drop / since >= config.minFallRate,
+-              high.raw >= config.lowExit, raw >= config.lowExit else {
+-            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
 +        let dt = t - last!; last = t
 +        raw.append(Point(t: t, y: y, temp: temp)); raw.removeAll { t - $0.t > 30.5 }
 +        let r = raw.map(\.y)
@@ -223,17 +235,6 @@ index 833e18e..2f9a535 100644
 +            for i in 0..<(r.count - 1) { path += abs(r[i + 1] - r[i]) }
 +            zz = path / (abs(r[r.count - 1] - r[0]) + 10)
          }
--        // the highest reading of the last 5 minutes (before this one)
--        let window = previous.filter { date.timeIntervalSince($0.date) <= 5.5 * 60 }
--        guard let high = window.max(by: { $0.raw < $1.raw }) else {
--            return Output(value: raw, reason: .noHistory, offset: 0, slope: nil)
--        }
--        let since = date.timeIntervalSince(high.date) / 60
--        let drop = high.raw - raw
--        guard since >= 2, drop >= config.minDrop, drop / since >= config.minFallRate,
--              high.raw >= config.lowExit, raw >= config.lowExit else {
--            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
--        }
 -        // the sensor warmed up DURING the fall: highest temperature after the high vs the temperature at the high
 -        // (review 2026-12-04: warming that happened before the fall must not count). No temperature at the high:
 -        // the lowest of the 10 min up to it.
@@ -243,15 +244,6 @@ index 833e18e..2f9a535 100644
 -            ?? points.filter { $0.date >= tenAgo && $0.date <= high.date }.compactMap(\.temp).filter { $0 > 0 }.min()
 -        guard let tMax = afterTemps.max(), let tRef = reference, tMax - tRef >= config.minTempRise else {
 -            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
--        }
--        // where the fast part began: walk back over minute-to-minute falls >= fastStep, not past the 5-min high
--        var base = raw
--        var i = points.count - 1
--        while i > 0, points[i - 1].date >= high.date {
--            let m = max(points[i].date.timeIntervalSince(points[i - 1].date) / 60, 0.5)
--            guard (points[i - 1].raw - points[i].raw) / m >= config.fastStep else { break }
--            i -= 1
--            base = points[i].raw
 +        let choppy = zz > n.choppy
 +
 +        // 1 the line through good readings
@@ -273,10 +265,14 @@ index 833e18e..2f9a535 100644
 +            let ref = hp.temp ?? raw.filter { t - 10.5 <= $0.t && $0.t <= hp.t }.compactMap(\.temp).min()
 +            if let tMax = after.max(), let ref { warming = tMax - ref >= n.warming }
          }
--        // only hold once the dip is already deeper than `rejoin` below where it started (otherwise the very next
--        // reading would count as "back"; the offline check on Jeff's data used this rule: 12-04 21:15 step stays raw)
--        guard base - raw >= config.minDrop, base - raw > config.rejoin else {
--            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
+-        // where the fast part began: walk back over minute-to-minute falls >= fastStep, not past the 5-min high
+-        var base = raw
+-        var i = points.count - 1
+-        while i > 0, points[i - 1].date >= high.date {
+-            let m = max(points[i].date.timeIntervalSince(points[i - 1].date) / 60, 0.5)
+-            guard (points[i - 1].raw - points[i].raw) / m >= config.fastStep else { break }
+-            i -= 1
+-            base = points[i].raw
 +        if warming { allow *= 0.5 }
 +        if choppy { allow *= 0.75 }
 +        var why: Reason
@@ -305,7 +301,9 @@ index 833e18e..2f9a535 100644
 +                }
 +            }
          }
--        guard base - raw <= config.maxOffset else {
+-        // only hold once the dip is already deeper than `rejoin` below where it started (otherwise the very next
+-        // reading would count as "back"; the offline check on Jeff's data used this rule: 12-04 21:15 step stays raw)
+-        guard base - raw >= config.minDrop, base - raw > config.rejoin else {
 -            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
 +        good.removeAll { t - $0.t > 30 }
 +        // after 30 minutes with no good reading we can't claim to know better: this reading becomes the line
@@ -325,8 +323,8 @@ index 833e18e..2f9a535 100644
 +            target = min(max(target, y - n.jitter), y + n.jitter)
 +            prevSlope = s2
          }
--        hold = Hold(value: base, start: date, bottom: raw)
--        return Output(value: base, reason: .hold, offset: base - raw, slope: nil)
+-        guard base - raw <= config.maxOffset else {
+-            return Output(value: raw, reason: .pass, offset: 0, slope: nil)
 +        // 5 walk: back up to a level glucose really had in the last 30 min is not slowed; a climb above it is walked
 +        // at a body's speed; a suspect reading below is approached at a body's top speed (twice that below `low`: a
 +        // hidden low costs more); a reading judged real is never held above on the way down
@@ -334,7 +332,15 @@ index 833e18e..2f9a535 100644
 +        var up = n.vNormal, down = n.vNormal
 +        if target <= recentTop + n.jitter { up = .infinity }
 +        if (why == .real || why == .agreed) && abs(prevSlope) >= n.vNormal { up = n.vMax; down = n.vMax }
-+        if why == .suspect { down = n.vMax * (y < n.low ? 2 : 1) }
++        if why == .suspect {
++            down = n.vMax * (y < n.low ? 2 : 1)
++            // below `low`, readings that keep falling (their own line over the last 5 falls 2/min or more) are followed at once, whatever the speed: a
++            // hidden real low costs far more than a fake one (review re-check 2026-12-05)
++            let r5 = Array(raw.suffix(5))
++            if y < n.low && r5.count == 5 && Self.theilSen(r5) <= -2 { down = .infinity }
+         }
+-        hold = Hold(value: base, start: date, bottom: raw)
+-        return Output(value: base, reason: .hold, offset: base - raw, slope: nil)
 +        if why == .real || why == .fall || why == .agreed || why == .agreedLow { down = .infinity }
 +        out += max(-down * dt, min(up * dt, target - out))
 +        return Output(value: out, reason: why, offset: out - y, slope: line)
@@ -403,7 +409,7 @@ index 4304f7c..ff6186b 100644
          // Advance the throttle clock on every forward — actionable or
          // display-only — so the ~5-min cadence also holds through a warmup
 diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
-index bda389d..7f45fba 100644
+index bda389d..663b1ab 100644
 --- a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 +++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 @@ -2,9 +2,10 @@
@@ -420,7 +426,7 @@ index bda389d..7f45fba 100644
  //
  
  import XCTest
-@@ -14,147 +15,158 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -14,147 +15,165 @@ final class LibreLoopCleanerTests: XCTestCase {
  
      private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
      typealias R = (Int, Double, Double?)
@@ -562,9 +568,7 @@ index bda389d..7f45fba 100644
      }
  
 -    func testAHoldNeverHidesALow() {
-+    /// review SF2: a phone clock step back of more than a minute starts fresh; a small out-of-order reading passes as is
-+    func testClockStepBackStartsFresh() {
-         var c = LibreLoopCleaner()
+-        var c = LibreLoopCleaner()
 -        // fast warm dip from 150 that keeps going into the 80s: the hold ends the moment the reading is below 90
 -        let seq: [R] = [(0, 150, 3000), (1, 150, 3000), (2, 150, 3010), (3, 149, 3020), (4, 140, 3060), (5, 128, 3090),
 -                        (6, 115, 3100), (7, 104, 3110), (8, 95, 3115), (9, 88, 3118), (10, 84, 3120)]
@@ -577,7 +581,16 @@ index bda389d..7f45fba 100644
 -    /// Review 2026-12-04 (B1): a REAL steady fall of 7/min with the sensor warming (shower, exercise, blanket) must
 -    /// not be held for long or far: it keeps making new bottoms, so the hold ends 6 min after it opened.
 -    func testWarmRealFallIsReleasedQuickly() {
--        var c = LibreLoopCleaner()
++    /// review re-check 2026-12-05: a FAST real fall (10/min) with the sensor warming and noise: below 80 Loop's number
++    /// stays within the smoothing of the reading
++    func testFastNoisyWarmRealFallIntoALowIsNotHeld() {
++        let out = run([(0, 156, 3000), (1, 157, 3000), (2, 162, 3000), (3, 153, 3000), (4, 160, 3000), (5, 153, 3000), (6, 163, 3000), (7, 161, 3000), (8, 164, 3000), (9, 158, 3000), (10, 161, 3000), (11, 159, 3000), (12, 158, 3000), (13, 160, 3000), (14, 156, 3000), (15, 159, 3000), (16, 162, 3000), (17, 160, 3000), (18, 159, 3000), (19, 167, 3000), (20, 150, 3008), (21, 138, 3016), (22, 130, 3024), (23, 118, 3032), (24, 109, 3040), (25, 99, 3048), (26, 96, 3056), (27, 80, 3064), (28, 71, 3072), (29, 62, 3080), (30, 56, 3088), (31, 49, 3088), (32, 48, 3088), (33, 57, 3088), (34, 46, 3088), (35, 49, 3088), (36, 52, 3088), (37, 57, 3088), (38, 47, 3088)])
++        for o in out where o.raw < 80 { XCTAssertLessThanOrEqual(o.out.value, o.raw + 5, "minute \(o.min)") }
++    }
++
++    /// review SF2: a phone clock step back of more than a minute starts fresh; a small out-of-order reading passes as is
++    func testClockStepBackStartsFresh() {
+         var c = LibreLoopCleaner()
 -        var seq: [R] = [(0, 200, 3000), (1, 200, 3000), (2, 200, 3000)]
 -        for m in 3...18 { seq.append((m, 200 - 7 * Double(m - 2), 3000 + 10 * Double(m - 2))) }
 -        let out = run(seq, cleaner: &c)
@@ -632,15 +645,15 @@ index bda389d..7f45fba 100644
 +        let seq: [R] = (0..<22).map { ($0, 150 - 4 * Double($0), nil) }
 +        let out = run(seq)
 +        for o in out { XCTAssertLessThanOrEqual(o.out.value, o.raw + 2, "minute \(o.min)") }
-+    }
-+
+     }
+ 
+-    func testAHoldNeverLastsLongerThanTheLimit() {
 +    func testGapStartsFresh() {
 +        let out = run([(0, 150, 3000), (1, 150, 3000), (2, 150, 3000), (14, 95, 3000)])
 +        XCTAssertEqual(out[3].out.value, 95, accuracy: 0.01)
 +        XCTAssertEqual(out[3].out.reason, .fresh)
-     }
- 
--    func testAHoldNeverLastsLongerThanTheLimit() {
++    }
++
 +    func testDuplicateTimestampPassesTheReading() {
          var c = LibreLoopCleaner()
 -        // dip that sits just under the rejoin line with small wiggles (never a new bottom, keeps "rebounding")
