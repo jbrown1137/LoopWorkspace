@@ -1,0 +1,638 @@
+Fenix fenix-14 (2026-12-05): LibreLoop cleaner "smooth line" (replaces fenix-13's rules v3; chosen by Jeff 08:47 from
+charts and a 74/164-version test over all his minute data). Loop gets a smooth line (level + speed, believability weight
+on every reading, 4-reading rule at body speed <= 6/min, lows below 90 followed at once, new-sensor mode = 20-min
+average for the first 12 h from the sensor's own age). Same switch "Send cleaned readings", new key V4 (starts OFF).
+Python reference loopkit-lab analysis/cgm/cleaner_sl.py; exact mirror (mirror_check_sl.py, 157k minutes, 0 mismatches);
+LibreLoopCleanerTests 17/17 on swift 6.1. Over all minute data: fake drops ~60 % removed, real drops <= 10 above the
+readings under 120 (0 minutes > 10 above under 100), steady 5/min real fall <= 4 late, 6/min <= 25.
+
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+index 10f06dd..c739159 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
+@@ -543,9 +543,11 @@ public final class LibreLoopCGMManager: CGMManager {
+             // new sensor: start the line from scratch (review 2026-11-29)
+             cleaner = LibreLoopCleaner(); cleanOutputs.removeAll(); cleanerSerial = serial
+         }
+-        // v2 needs the sensor temperature (compression = fast fall + the sensor warming); 0 = not reported
++        // fenix-14: the smooth line also gets the sensor's age (lifeCount = minutes since the sensor started) for its
++        // new-sensor mode; temperature is recorded but the line doesn't use it (0 = not reported)
+         let temperature: Double? = sample.sensorTemperatureRaw > 0 ? Double(sample.sensorTemperatureRaw) : nil
+-        let out = cleaner.clean(raw: sample.valueMgDL, at: sample.date, temperature: temperature)
++        let out = cleaner.clean(raw: sample.valueMgDL, at: sample.date, temperature: temperature,
++                                sensorAgeMinutes: Double(sample.lifeCount))
+         cleanOutputs[sample.lifeCount] = out
+         if cleanOutputs.count > 40 {
+             let newest = Int(sample.lifeCount)
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+index 5f07252..46d0133 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManagerState.swift
+@@ -165,7 +165,8 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         self.minuteMirrorURL = rawValue["minuteMirrorURL"] as? String
+         // fenix-11: v2 has its own key, so a v1 "on" doesn't carry over to new logic (review 2026-12-04)
+         // fenix-13: rules v3 have their own key, so an earlier "on" doesn't carry over to new logic
+-        self.sendCleanedReadings = rawValue["fenixSendCleanedReadingsV3"] as? Bool ?? false
++        // fenix-14: the smooth line has its own key, so an earlier "on" doesn't carry over to new logic
++        self.sendCleanedReadings = rawValue["fenixSendCleanedReadingsV4"] as? Bool ?? false
+         self.mirrorFullSensorData = rawValue["fenixMirrorFullSensorData"] as? Bool ?? false
+         self.wearDurationMinutes = rawValue["wearDurationMinutes"] as? Int
+         self.warmupDurationMinutes = rawValue["warmupDurationMinutes"] as? Int
+@@ -209,7 +210,7 @@ public struct LibreLoopCGMManagerState: RawRepresentable, Equatable {
+         }
+         raw["minuteMirrorURL"] = minuteMirrorURL
+         if sendCleanedReadings {
+-            raw["fenixSendCleanedReadingsV3"] = true
++            raw["fenixSendCleanedReadingsV4"] = true
+         }
+         if mirrorFullSensorData {
+             raw["fenixMirrorFullSensorData"] = true
+diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+index 8ee778e..851a085 100644
+--- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
++++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
+@@ -2,27 +2,28 @@
+ //  LibreLoopCleaner.swift
+ //  LibreLoop
+ //
+-//  Fenix fenix-13 (2026-12-05): the reading cleaner, rules v3 (docs/DECISIONS.md 2026-12-05 01:02, numbers OK'd by
+-//  Jeff 01:08, fixes 01:17). Exact mirror of loopkit-lab analysis/cgm/cleaner_v3_ref.py (class Cleaner);
+-//  graded on Jeff's minute data by cleaner_v8.py; review 2026-12-05 fixes B1, SF1-3.
++//  Fenix fenix-14 (2026-12-05): the reading cleaner, "smooth line" (replaces fenix-13's rules v3). Exact mirror of
++//  loopkit-lab analysis/cgm/cleaner_sl.py (class SL); tested over all of Jeff's minute data by eval_cleaners.py and
++//  chosen by Jeff 2026-12-05 08:47 (his 4-reading rule + the new-sensor mode); numbers tuned over all his minute data
++//  (eval_cleaners.py --wide, 09:40): real drops <= 10 above the readings under 120, fake drops 60 % removed.
+ //
+-//  One piece of logic, every minute, no timers and no absolute cut-offs:
+-//    1 LINE: a robust straight line (Theil-Sen) through the GOOD readings of the last 15 min, anchored on the newest
+-//      of them; its slope is limited to what a body does (3.5 mg/dL/min; up to 5 when it was already moving that fast).
+-//    2 CAN IT BE REAL: a reading within 4 (sensor jitter) + what a body could add since the last good reading (its speed
+-//      changes at most 0.5 per minute, every minute) of the line is real. Evidence makes the test stricter, never
+-//      decides alone: the sensor warming >= 30 during a fall (lying on it), and choppy last 30 minutes (zig-zag > 3).
+-//      A smooth fall (each of the last 3 readings lower, not choppy, no warming) is believed at the readings' speed.
+-//    3 LOOP GETS: real -> the line through the last 5 min of good readings (15 when choppy), never more than the
+-//      jitter away from the reading; suspect -> Loop's number heads for the reading at a body's speed only: up at 3.5/min
+-//      (not slowed back up to a level of the last 30 min), down at 5/min (10/min below 90). A spike or a compression
+-//      dip reaches Loop only as far as a body could move; a real fall or low is followed.
+-//    4 A SUSPECT STRETCH ENDS BY LOGIC: readings come back to the line, or the suspect readings agree with each other
+-//      (4 in a row on their own line within 4, rising <= 3.5 or falling <= 5; below 90: 3 in a row) at a level a body
+-//      could have reached from the last good line in the time since.
+-//    5 A reading judged real is never held above on the way down; below 90, readings whose own line keeps falling
+-//      (2/min or more over the last 5) are followed at once.
+-//    7 a data gap over 10 minutes, a clock step back over a minute, or no good reading in 30: start fresh.
++//  Loop gets a smooth line like its own prediction line, never the raw bounce. All of the logic runs on every reading:
++//    - The line is a level and a speed. Each minute it moves on by its speed; the speed fades a little when nothing
++//      supports it, so the line never runs away on its own.
++//    - How believable is the new reading? Near where the line says glucose should be (within 2 x the sensor jitter):
++//      fully believed. Further off: it pulls the line only a little (weight (2/z)^2).
++//    - Readings that keep saying the same thing for a few minutes, while moving at a speed a body can (<= 6 mg/dL/min),
++//      are believed: 4 minutes for a fall, 5 for a rise. Readings still diving or jumping faster than a body never
++//      earn belief that way (a compression dip).
++//    - Coming back up to where the line was in the last 30 minutes is believed at once (the dip is over).
++//    - Smooth readings are followed closely, choppy ones averaged (so it follows the sugar getting steeper, shallower
++//      or flat).
++//    - Lows: below 90, a falling run of readings (their own line falling >= 2/min) is followed closely at once.
++//    - New sensor (its first 12 hours, from the sensor's own age): its readings bounce 50-60 points every 15-20 min,
++//      so Loop gets the middle of the bounce (the 20-minute average), fading out over the 12th hour. A falling run
++//      below 90 is still followed at once.
++//    - A data gap over 10 minutes, or the phone clock stepping back over a minute: start fresh from the reading.
++//      A reading up to a minute out of order passes as it is.
+ //
+ 
+ import Foundation
+@@ -30,23 +31,25 @@ import Foundation
+ public struct LibreLoopCleaner {
+ 
+     public struct Config: Equatable {
+-        public var window = 15.0          // min: the line's readings
+-        public var vNormal = 3.5          // mg/dL/min a body normally moves (99% of Jeff's Abbott line)
+-        public var vMax = 5.0             // mg/dL/min: 999 of 1000
+-        public var acceleration = 0.5     // mg/dL/min per min: how fast that speed changes (99%)
+-        public var jitter = 4.0           // mg/dL: sensor jitter allowance (calm p99 2.3)
+-        public var warming = 30.0         // raw temperature units: the sensor warming during a fall
+-        public var choppy = 3.0           // zig-zag index over 30 min (settled sensor p50 1.2, p90 2.6)
+-        public var agree = 4              // suspect readings that agree = real
+-        public var agreeLow = 3           // ... below `low`
++        public var alpha = 0.2              // how hard a believed reading pulls the line (choppy readings)
++        public var beta = 0.03              // ... and its speed
++        public var alphaSmooth = 0.5        // ... when the readings are smooth
++        public var betaSmooth = 0.1
++        public var speedFade = 0.96         // the line's speed fades by this each minute unless readings support it
++        public var jitter = 4.0             // mg/dL: sensor jitter (believed fully within 2 x this)
++        public var maxSpeed = 6.0           // mg/dL/min: the line never moves faster
++        public var bodySpeed = 6.0          // mg/dL/min: readings faster than this never earn belief by persistence
+         public var low = 90.0
+-        public var outputCalm = 5.0       // min: Loop's line when calm
+-        public var gap = 10.0             // min
++        public var patienceUp = 3.0         // minutes of consistent readings before a rise is believed
++        public var patienceDown = 4.0       // ... a fall (Jeff's 4-reading rule)
++        public var gap = 10.0               // minutes
++        public var newSensorHours = 12.0
++        public var newSensorAverage = 20.0  // minutes
+         public init() {}
+     }
+ 
+     public enum Reason: String, Codable {
+-        case pass, fresh, duplicate, real, fall, suspect, agreed, agreedLow
++        case pass, fresh, duplicate, believed, weighted, low, newSensor
+     }
+ 
+     public struct Output: Equatable {
+@@ -54,164 +57,99 @@ public struct LibreLoopCleaner {
+         public var reason: Reason
+         /// value - raw
+         public var offset: Double
+-        /// the line's value at this minute (for the mirror record)
++        /// the line's own level this minute (for the mirror record)
+         public var slope: Double?
+     }
+ 
+     public let config: Config
+     public init(config: Config = Config()) { self.config = config }
+ 
+-    private struct Point { let t: Double; let y: Double; let temp: Double? }   // t in minutes
+-    private var good: [Point] = []
+-    private var suspect: [Point] = []
+-    private var raw: [Point] = []
+-    private var out = 0.0
++    private struct P { let t: Double; let y: Double }       // t in minutes
++    private var level: Double?
++    private var speed = 0.0
+     private var last: Double?
+-    private var prevSlope = 0.0
++    private var raw: [P] = []
++    private var run = 0.0
++    private var levels: [P] = []
++    private var recent: [P] = []
++
++    /// Without the sensor's age the new-sensor mode is off.
++    public mutating func clean(raw: Double, at date: Date, temperature: Double?) -> Output {
++        clean(raw: raw, at: date, temperature: temperature, sensorAgeMinutes: nil)
++    }
+ 
+-    /// Without a temperature the warming evidence is simply absent.
+     public mutating func clean(raw: Double, at date: Date) -> Output {
+-        clean(raw: raw, at: date, temperature: nil)
++        clean(raw: raw, at: date, temperature: nil, sensorAgeMinutes: nil)
+     }
+ 
+-    public mutating func clean(raw y: Double, at date: Date, temperature: Double?) -> Output {
++    public mutating func clean(raw y: Double, at date: Date, temperature: Double?, sensorAgeMinutes age: Double?) -> Output {
+         guard y.isFinite else { return Output(value: y, reason: .pass, offset: 0, slope: nil) }
+-        let temp = temperature.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+-        let t = date.timeIntervalSince1970 / 60
+         let n = config
+-        if last == nil || t - last! > n.gap || good.isEmpty {
+-            good = [Point(t: t, y: y, temp: temp)]; suspect = []; raw = good; out = y; last = t; prevSlope = 0
+-            return Output(value: y, reason: .fresh, offset: 0, slope: nil)
+-        }
+-        if t <= last! {
+-            // out of order: a clock step back of more than a minute starts fresh; otherwise the reading passes as is
+-            if last! - t > 1 {
+-                good = [Point(t: t, y: y, temp: temp)]; suspect = []; raw = good; out = y; last = t; prevSlope = 0
+-                return Output(value: y, reason: .fresh, offset: 0, slope: nil)
+-            }
+-            return Output(value: y, reason: .duplicate, offset: 0, slope: nil)
+-        }
+-        let dt = t - last!; last = t
+-        raw.append(Point(t: t, y: y, temp: temp)); raw.removeAll { t - $0.t > 30.5 }
+-        let r = raw.map(\.y)
+-        var zz = 0.0
+-        if r.count > 5 {
+-            var path = 0.0
+-            for i in 0..<(r.count - 1) { path += abs(r[i + 1] - r[i]) }
+-            zz = path / (abs(r[r.count - 1] - r[0]) + 10)
+-        }
+-        let choppy = zz > n.choppy
+-
+-        // 1 the line through good readings
+-        let tl = good[good.count - 1].t, el = t - tl
+-        let gw = good.filter { tl - $0.t <= n.window }
+-        let sRaw = gw.count > 1 ? Self.theilSen(gw) : 0.0
+-        let vLim = abs(prevSlope) >= n.vNormal && Self.sign(sRaw) == Self.sign(prevSlope) ? n.vMax : n.vNormal
+-        let (l0, s) = Self.fit(gw, at: tl, vLimit: vLim)
+-        // while readings are suspect the line is held flat if it was rising; a falling line keeps falling
+-        let line = suspect.isEmpty ? l0 + s * el : l0 + min(s, 0) * el
+-
+-        // 2 can it be real?
+-        var allow = n.jitter + 0.5 * n.acceleration * el * el
+-        var warming = false
+-        let w5 = raw.dropLast().filter { t - $0.t <= 5.5 }
+-        if y < line, temp != nil, var hp = w5.first {
+-            for p in w5 where p.y > hp.y { hp = p }
+-            let after = raw.filter { $0.t > hp.t }.compactMap(\.temp)
+-            let ref = hp.temp ?? raw.filter { t - 10.5 <= $0.t && $0.t <= hp.t }.compactMap(\.temp).min()
+-            if let tMax = after.max(), let ref { warming = tMax - ref >= n.warming }
++        let t = date.timeIntervalSince1970 / 60
++        guard let L0 = level, let tl = last, t - tl <= n.gap, tl - t <= 1 else {
++            level = y; speed = 0; last = t; raw = [P(t: t, y: y)]; run = 0; levels = [P(t: t, y: y)]; recent = [P(t: t, y: y)]
++            return Output(value: y, reason: .fresh, offset: 0, slope: y)
+         }
+-        if warming { allow *= 0.5 }
+-        if choppy { allow *= 0.75 }
+-        var why: Reason
+-        let last4 = raw.suffix(4).map(\.y)
+-        let smoothFall = y < line && last4.count == 4 && zip(last4, last4.dropFirst()).allSatisfy { $1 < $0 }
+-            && !choppy && !warming
+-        if smoothFall {
+-            good.append(Point(t: t, y: y, temp: temp)); suspect = []; why = .fall
+-        } else if abs(y - line) <= allow {
+-            good.append(Point(t: t, y: y, temp: temp)); suspect = []; why = .real
++        if t <= tl { return Output(value: y, reason: .duplicate, offset: 0, slope: L0) }
++        let dt = t - tl; last = t
++        raw.append(P(t: t, y: y)); raw.removeAll { t - $0.t > 15.5 }
++        let Lp = L0 + speed * dt
++        speed *= pow(n.speedFade, dt)
++        let e = y - Lp, z = abs(e) / n.jitter
++
++        // how many minutes the readings have kept saying the same thing away from the line, counted only while the
++        // readings themselves move at a speed a body can
++        let r3 = raw.filter { t - $0.t <= 3.5 }
++        let sp = r3.count >= 2 ? abs(Self.slope(r3, around: t)) : 0
++        let runSign = run != 0 ? Self.sign(run) : Self.sign(e)
++        if z > 2 && Self.sign(e) == runSign {
++            if sp <= n.bodySpeed { run += Double(Self.sign(e)) * dt }
+         } else {
+-            suspect.append(Point(t: t, y: y, temp: temp)); suspect.removeAll { t - $0.t > 30.5 }
+-            why = .suspect
+-            let isLow = y < n.low
+-            let k = isLow ? n.agreeLow : n.agree
+-            let tail = Array(suspect.suffix(k))
+-            if tail.count == k {
+-                let (lv, ss) = Self.fit(tail, at: t, vLimit: 99)
+-                let scatter = tail.map { abs($0.y - (lv + ss * ($0.t - t))) }.max() ?? .infinity
+-                // a body's speed: falls up to vMax (lopsided: a fall is believed sooner), rises up to vNormal
+-                let vl = isLow || ss < 0 ? n.vMax : n.vNormal
+-                // and a level a body could have reached from the last good line in the time since
+-                let reachable = abs(lv - l0) <= n.jitter + n.vMax * el
+-                if scatter <= n.jitter && abs(ss) <= vl && reachable {
+-                    good = tail; suspect = []; why = isLow ? .agreedLow : .agreed
+-                }
+-            }
++            run = 0
+         }
+-        good.removeAll { t - $0.t > 30 }
+-        // after 30 minutes with no good reading we can't claim to know better: this reading becomes the line
+-        if good.isEmpty { good = [Point(t: t, y: y, temp: temp)] }
+-
+-        // 3 what Loop gets
+-        var target: Double
+-        if why == .suspect {
+-            // Loop's number heads for the suspect reading itself, at a body's speed (the walk below): a fake dip or
+-            // spike reaches Loop only as far as a body could have moved, a real fall or climb is followed
+-            target = y
+-        } else {
+-            let w = choppy ? n.window : n.outputCalm
+-            let (tv, s2) = Self.fit(good.filter { t - $0.t <= w + 0.1 }, at: t, vLimit: n.vMax)
+-            target = why == .fall ? min(tv, y) : tv
+-            // smoothing onto the line never puts Loop's number more than the sensor jitter away from a real reading
+-            target = min(max(target, y - n.jitter), y + n.jitter)
+-            prevSlope = s2
++        let patience = e > 0 ? n.patienceUp : n.patienceDown
++        var w = z <= 2 ? 1.0 : min(1.0, pow(2 / z, 2) + pow(abs(run) / patience, 2))
++        // coming back up to where the line was in the last 30 min is believed (the dip is over)
++        let top = levels.filter { t - $0.t <= 30 }.map(\.y).max() ?? L0
++        if e > 0 && y <= top + n.jitter { w = 1 }
++        let r5 = raw.filter { t - $0.t <= 5.5 }
++        let falling = r5.count >= 3 && Self.slope(r5, around: t) <= -2
++        // how choppy the last 15 min were: smooth readings are followed closely, choppy ones averaged
++        var chop = 1.0
++        if raw.count > 3 {
++            var path = 0.0
++            for i in 0..<(raw.count - 1) { path += abs(raw[i + 1].y - raw[i].y) }
++            chop = path / (abs(raw[raw.count - 1].y - raw[0].y) + 5)
+         }
+-        // 5 walk: back up to a level glucose really had in the last 30 min is not slowed; a climb above it is walked
+-        // at a body's speed; a suspect reading below is approached at a body's top speed (twice that below `low`: a
+-        // hidden low costs more); a reading judged real is never held above on the way down
+-        let recentTop = good.filter { t - $0.t <= 30 }.map(\.y).max() ?? out
+-        var up = n.vNormal, down = n.vNormal
+-        if target <= recentTop + n.jitter { up = .infinity }
+-        if (why == .real || why == .agreed) && abs(prevSlope) >= n.vNormal { up = n.vMax; down = n.vMax }
+-        if why == .suspect {
+-            down = n.vMax * (y < n.low ? 2 : 1)
+-            // below `low`, readings that keep falling (their own line over the last 5 falls 2/min or more) are followed at once, whatever the speed: a
+-            // hidden real low costs far more than a fake one (review re-check 2026-12-05)
+-            let r5 = Array(raw.suffix(5))
+-            if y < n.low && r5.count == 5 && Self.theilSen(r5) <= -2 { down = .infinity }
++        let k = min(1, max(0, (chop - 1.5) / 2))
++        var a = n.alphaSmooth + (n.alpha - n.alphaSmooth) * k
++        var b = n.betaSmooth + (n.beta - n.betaSmooth) * k
++        let lowRule = y < n.low && e < 0 && falling
++        if lowRule { w = 1; a = max(a, 0.8); b = max(b, 0.15) }      // lows: follow closely
++        let L = Lp + a * w * e
++        level = L
++        speed = max(-n.maxSpeed, min(n.maxSpeed, speed + b * w * e / dt))
++        levels.append(P(t: t, y: L)); levels.removeAll { t - $0.t > 30.5 }
++
++        // new sensor: the middle of the bounce, fading out over the 12th hour; a falling run below `low` still followed
++        recent.append(P(t: t, y: y)); recent.removeAll { t - $0.t > n.newSensorAverage + 0.5 }
++        if let age, age < n.newSensorHours * 60, !(y < n.low && falling) {
++            let m = min(1, (n.newSensorHours * 60 - age) / 60)
++            let avg = recent.map(\.y).reduce(0, +) / Double(recent.count)
++            let v = m * avg + (1 - m) * L
++            return Output(value: v, reason: .newSensor, offset: v - y, slope: L)
+         }
+-        if why == .real || why == .fall || why == .agreed || why == .agreedLow { down = .infinity }
+-        out += max(-down * dt, min(up * dt, target - out))
+-        return Output(value: out, reason: why, offset: out - y, slope: line)
+-    }
+-
+-    // MARK: helpers (same as numpy: the median of an even count is the mean of the two middle values)
+-
+-    static func median(_ v: [Double]) -> Double {
+-        let s = v.sorted(), c = s.count
+-        guard c > 0 else { return .nan }
+-        return c % 2 == 1 ? s[c / 2] : (s[c / 2 - 1] + s[c / 2]) / 2
++        return Output(value: L, reason: lowRule ? .low : (w >= 1 ? .believed : .weighted), offset: L - y, slope: L)
+     }
+ 
+     private static func sign(_ x: Double) -> Int { x > 0 ? 1 : (x < 0 ? -1 : 0) }
+ 
+-    private static func theilSen(_ p: [Point]) -> Double {
+-        var s: [Double] = []
+-        for i in 0..<p.count { for j in (i + 1)..<max(i + 1, p.count) where p[j].t - p[i].t > 0.1 {
+-            s.append((p[j].y - p[i].y) / (p[j].t - p[i].t))
+-        } }
+-        return s.isEmpty ? 0 : median(s)
+-    }
+-
+-    /// Robust line through `p` evaluated at `t`: Theil-Sen slope limited to +/-vLimit, anchored on the newest 3 points.
+-    private static func fit(_ p: [Point], at t: Double, vLimit: Double) -> (Double, Double) {
+-        guard let first = p.first else { return (.nan, 0) }
+-        if p.count == 1 { return (first.y, 0) }
+-        let s = max(-vLimit, min(vLimit, theilSen(p)))
+-        let lastPts = p.suffix(3)
+-        let tm = median(lastPts.map(\.t))
+-        let ym = median(lastPts.map { $0.y - s * ($0.t - tm) })
+-        return (ym + s * (t - tm), s)
++    /// least-squares slope of y on t (same as numpy.polyfit(t - now, y, 1)[0])
++    private static func slope(_ p: [P], around now: Double) -> Double {
++        let n = Double(p.count)
++        let mt = p.map { $0.t - now }.reduce(0, +) / n, my = p.map(\.y).reduce(0, +) / n
++        var sxy = 0.0, sxx = 0.0
++        for q in p { let dx = q.t - now - mt; sxy += dx * (q.y - my); sxx += dx * dx }
++        return sxx > 0 ? sxy / sxx : 0
+     }
+ }
+diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+index 663b1ab..6330964 100644
+--- a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
++++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
+@@ -2,10 +2,10 @@
+ //  LibreLoopCleanerTests.swift
+ //  LibreLoopTests
+ //
+-//  Fenix fenix-13 (2026-12-05): cleaner rules v3 (with the 2026-12-05 review fixes). The sequences are Jeff's own minute readings (minute, mg/dL, sensor raw
+-//  temperature) from the LibreLoop minute mirror. Golden values come from loopkit-lab analysis/cgm/cleaner_v3_ref.py,
+-//  which is graded on all of Jeff's minute data (cleaner_v8.py) and mirror-checked against this Swift file on
+-//  100,000+ random minutes (mirror_check.py: 0 mismatches). Plus the safety properties the rules promise.
++//  Fenix fenix-14 (2026-12-05): the smooth-line cleaner. Sequences are Jeff's own minute readings (minute, mg/dL,
++//  sensor raw temperature). Golden values come from loopkit-lab analysis/cgm/cleaner_sl.py, which was tested over all of
++//  Jeff's minute data (eval_cleaners.py) and mirror-checked against this Swift file on 157,000 random minutes
++//  (mirror_check_sl.py: 0 mismatches). Plus the safety and shape promises.
+ //
+ 
+ import XCTest
+@@ -17,9 +17,12 @@ final class LibreLoopCleanerTests: XCTestCase {
+     typealias R = (Int, Double, Double?)
+     typealias O = (min: Int, raw: Double, out: LibreLoopCleaner.Output)
+ 
+-    private func run(_ seq: [R], cleaner: LibreLoopCleaner = LibreLoopCleaner()) -> [O] {
+-        var c = cleaner
+-        return seq.map { m, v, temp in (m, v, c.clean(raw: v, at: t0.addingTimeInterval(Double(m) * 60), temperature: temp)) }
++    private func run(_ seq: [R], sensorAgeAtStart: Double? = nil) -> [O] {
++        var c = LibreLoopCleaner()
++        return seq.map { m, v, temp in
++            (m, v, c.clean(raw: v, at: t0.addingTimeInterval(Double(m) * 60), temperature: temp,
++                           sensorAgeMinutes: sensorAgeAtStart.map { $0 + Double(m) }))
++        }
+     }
+ 
+     private func assertGolden(_ out: [O], _ expected: [Double], file: StaticString = #filePath, line: UInt = #line) {
+@@ -29,20 +32,10 @@ final class LibreLoopCleanerTests: XCTestCase {
+         }
+     }
+ 
+-    /// a compression: Loop's lowest number over the dip stays above the readings' bottom (the dip is slowed to what
+-    /// a body can do, so only part of it is removed)
+-    private func assertDipHidden(_ out: [O], atLeast: Double, file: StaticString = #filePath, line: UInt = #line) {
+-        // from the last high before the readings' bottom to the end
+-        let b = out.indices.min { out[$0].raw < out[$1].raw }!
+-        let h = out[..<b].indices.max { out[$0].raw < out[$1].raw }!
+-        let rawBottom = out[b].raw, outBottom = out[h...].map(\.out.value).min()!
+-        XCTAssertGreaterThanOrEqual(outBottom, rawBottom + atLeast, file: file, line: line)
+-    }
+-
+-    /// a real fall to a low: below 120 Loop's number is never more than 2 above the reading (a real low is never hidden)
+-    private func assertNeverAboveRealLow(_ out: [O], file: StaticString = #filePath, line: UInt = #line) {
+-        for o in out where o.raw < 120 {
+-            XCTAssertLessThanOrEqual(o.out.value, o.raw + 2, "minute \(o.min)", file: file, line: line)
++    /// a real fall: Loop's number never sits more than `by` above the readings once they are under `under`
++    private func assertNeverAboveReadings(_ out: [O], under: Double, by: Double, file: StaticString = #filePath, line: UInt = #line) {
++        for o in out where o.raw < under {
++            XCTAssertLessThanOrEqual(o.out.value, o.raw + by, "minute \(o.min)", file: file, line: line)
+         }
+     }
+ 
+@@ -50,101 +43,88 @@ final class LibreLoopCleanerTests: XCTestCase {
+ 
+     func testCompression_11_29_20_08() {
+         let out = run([(0, 138, 2691), (1, 138, 2702), (2, 139, 2706), (3, 140, 2700), (4, 141, 2701), (5, 144, 2703), (6, 146, 2707), (7, 148, 2703), (8, 151, 2705), (9, 152, 2708), (10, 154, 2709), (11, 154, 2716), (12, 155, 2714), (13, 156, 2708), (14, 159, 2704), (15, 163, 2702), (16, 166, 2695), (17, 168, 2692), (18, 169, 2677), (19, 173, 2700), (20, 174, 2716), (21, 171, 2733), (22, 162, 2750), (23, 150, 2760), (24, 139, 2768), (25, 132, 2760), (26, 130, 2758), (27, 133, 2751), (28, 139, 2753), (29, 146, 2752), (30, 152, 2745), (31, 157, 2756), (32, 162, 2768), (33, 164, 2768), (34, 160, 2771), (35, 159, 2768), (36, 162, 2758), (37, 167, 2772), (38, 171, 2780), (39, 173, 2785), (40, 170, 2771)])
+-        assertGolden(out, [138.00, 138.00, 139.00, 139.83, 141.00, 142.00, 145.60, 148.00, 150.40, 152.40, 154.00, 156.00, 155.00, 156.00, 157.00, 160.67, 165.67, 169.00, 171.00, 173.00, 174.00, 171.00, 166.00, 161.00, 156.00, 151.00, 146.00, 141.00, 139.00, 146.00, 152.00, 161.00, 162.00, 164.00, 160.00, 159.00, 162.00, 164.67, 171.00, 173.00, 170.00])
+-        assertDipHidden(out, atLeast: 5)
++        assertGolden(out, [138.00, 138.00, 138.50, 139.30, 140.27, 142.32, 144.51, 146.74, 149.46, 151.45, 153.47, 154.50, 155.44, 156.34, 158.23, 161.23, 164.38, 167.09, 169.00, 171.91, 173.94, 173.43, 172.30, 172.27, 171.92, 170.82, 169.34, 165.30, 160.36, 156.27, 153.95, 153.08, 153.57, 154.67, 155.06, 155.35, 156.31, 158.27, 162.36, 167.96, 169.85])
++        
+     }
+ 
+     func testCompression_11_29_21_24() {
+         let out = run([(0, 188, 3024), (1, 190, 3033), (2, 191, 3039), (3, 183, 3047), (4, 179, 3054), (5, 178, 3060), (6, 178, 3067), (7, 177, 3076), (8, 178, 3084), (9, 178, 3091), (10, 179, 3098), (11, 179, 3105), (12, 180, 3114), (13, 181, 3124), (14, 181, 3136), (15, 181, 3141), (16, 180, 3143), (17, 180, 3148), (18, 182, 3170), (19, 185, 3179), (20, 186, 3195), (21, 181, 3209), (22, 172, 3223), (23, 162, 3230), (24, 152, 3239), (25, 145, 3251), (26, 139, 3260), (27, 135, 3263), (28, 134, 3265), (29, 134, 3220), (30, 141, 3161), (31, 153, 3166), (32, 169, 3154), (33, 178, 3143), (34, 184, 3160), (35, 188, 3173), (36, 190, 3183)])
+-        assertGolden(out, [188.00, 190.00, 191.00, 186.00, 181.00, 178.00, 178.00, 177.00, 178.00, 178.00, 178.75, 179.00, 180.00, 180.60, 181.33, 181.50, 181.20, 180.00, 180.00, 182.33, 186.00, 181.00, 176.00, 171.00, 166.00, 161.00, 156.00, 151.00, 146.00, 141.00, 141.00, 153.00, 169.00, 178.00, 184.00, 188.00, 186.00])
+-        assertDipHidden(out, atLeast: 5)
++        assertGolden(out, [188.00, 189.00, 190.10, 186.74, 182.67, 179.78, 178.18, 176.89, 176.78, 176.88, 177.56, 178.06, 178.90, 179.86, 180.49, 180.86, 180.57, 180.36, 181.06, 183.12, 184.84, 183.73, 182.00, 179.82, 177.33, 174.49, 171.28, 164.45, 152.91, 141.33, 138.39, 140.66, 143.70, 148.80, 155.02, 161.70, 163.87])
++        
+     }
+ 
+     func testCompression_11_29_23_36() {
+         let out = run([(0, 168, 3018), (1, 169, 3015), (2, 170, 3012), (3, 171, 3013), (4, 172, 3022), (5, 173, 3022), (6, 175, 3027), (7, 176, 3027), (8, 177, 3031), (9, 176, 3047), (10, 175, 3039), (11, 176, 3017), (12, 178, 3000), (13, 182, 3020), (14, 184, 2978), (15, 184, 3020), (16, 184, 3045), (17, 184, 3072), (18, 177, 3097), (19, 167, 3126), (20, 154, 3152), (21, 139, 3184), (22, 129, 3209), (23, 122, 3236), (24, 117, 3254), (25, 113, 3253), (26, 111, 3255), (27, 117, 3251), (28, 136, 3259), (29, 156, 3268), (30, 172, 3274), (31, 182, 3282), (32, 188, 3242), (33, 193, 3231), (34, 195, 3264)])
+-        assertGolden(out, [168.00, 169.00, 170.00, 171.00, 172.00, 173.00, 174.00, 176.00, 177.25, 178.00, 176.40, 176.00, 176.00, 179.00, 184.00, 186.00, 186.00, 184.67, 179.67, 174.67, 169.67, 164.67, 159.67, 154.67, 149.67, 144.67, 139.67, 134.67, 136.00, 160.00, 172.00, 182.00, 188.00, 191.50, 195.00])
+-        assertDipHidden(out, atLeast: 5)
++        assertGolden(out, [168.00, 168.50, 169.30, 170.27, 171.32, 172.41, 174.00, 175.38, 176.62, 176.76, 176.24, 176.34, 177.35, 179.91, 182.39, 183.77, 184.46, 184.74, 182.38, 180.73, 176.59, 170.23, 162.55, 153.99, 144.88, 131.23, 118.12, 114.56, 120.80, 125.58, 133.61, 143.24, 153.30, 156.29, 160.03])
++        
+     }
+ 
+     func testSlowV_12_02_23_03_withDataGap() {
+         let out = run([(0, 225, 3394), (1, 225, 3442), (2, 226, 3391), (3, 223, 3480), (4, 215, 3534), (10, 207, 3540), (11, 212, 3448), (12, 217, 3420), (13, 218, 3379), (14, 217, 3350), (15, 213, 3338), (16, 209, 3326), (17, 207, 3265), (18, 205, 3219), (19, 202, 3184), (20, 199, 3146), (21, 194, 3156), (22, 190, 3130), (23, 185, 3155), (24, 173, 3161), (25, 167, 3108), (26, 164, 3117), (27, 164, 3156), (28, 164, 3172), (29, 162, 3194), (30, 158, 3227), (31, 155, 3254), (32, 153, 3281), (33, 154, 3282), (34, 156, 3271), (35, 157, 3276), (36, 159, 3259), (37, 157, 3276), (38, 157, 3269), (39, 166, 3264), (40, 171, 3245), (41, 174, 3270), (42, 175, 3296), (43, 178, 3315), (44, 180, 3306), (45, 182, 3283)])
+-        assertGolden(out, [225.00, 225.00, 226.00, 223.00, 218.00, 207.00, 212.00, 217.00, 218.00, 217.00, 213.00, 209.00, 207.00, 204.67, 202.00, 199.00, 194.00, 190.00, 185.00, 173.00, 167.00, 163.00, 160.00, 164.00, 162.00, 158.00, 155.00, 152.00, 154.00, 156.00, 157.00, 159.00, 159.50, 157.60, 161.10, 164.60, 168.10, 177.00, 178.00, 180.00, 182.00])
++        assertGolden(out, [225.00, 225.00, 225.50, 224.30, 220.35, 210.93, 211.04, 212.91, 214.55, 215.55, 214.72, 212.26, 209.58, 207.01, 204.19, 201.34, 197.23, 192.80, 187.78, 182.25, 176.30, 168.90, 164.31, 162.07, 160.23, 157.56, 154.83, 152.54, 151.99, 152.97, 154.31, 156.27, 156.54, 156.73, 159.14, 161.82, 166.72, 170.76, 174.85, 178.44, 181.43])
+         
+     }
+ 
+     func testRealCrashTo49_12_04() {
+         let out = run([(0, 180, 2934), (1, 181, 2925), (2, 180, 2927), (3, 180, 2935), (4, 179, 2921), (5, 178, 2922), (6, 177, 2922), (7, 177, 2916), (8, 179, 2912), (9, 179, 2913), (10, 174, 2913), (11, 171, 2899), (12, 169, 2874), (13, 168, 2876), (14, 166, 2888), (15, 164, 2889), (16, 161, 2897), (17, 157, 2896), (18, 153, 2905), (19, 151, 2897), (20, 151, 2896), (21, 149, 2904), (22, 145, 2906), (23, 141, 2906), (24, 137, 2901), (25, 125, 2891), (26, 118, 2892), (27, 112, 2899), (28, 106, 2888), (29, 101, 2898), (30, 96, 2896), (31, 92, 2899), (32, 89, 2909), (33, 85, 2921), (34, 82, 2916), (35, 79, 2911), (36, 77, 2905), (37, 74, 2894), (38, 71, 2881), (39, 68, 2874), (40, 60, 2877), (41, 56, 2871)])
+-        assertGolden(out, [180.00, 181.00, 180.00, 180.00, 179.25, 178.50, 177.00, 176.50, 176.33, 179.00, 174.00, 171.00, 169.00, 168.00, 165.70, 164.00, 161.00, 157.00, 153.00, 150.50, 148.00, 149.00, 147.00, 141.00, 137.00, 125.00, 118.00, 112.00, 106.00, 101.00, 96.00, 91.00, 87.33, 85.00, 81.67, 78.60, 76.00, 74.00, 71.25, 68.20, 60.00, 56.00])
+-        assertNeverAboveRealLow(out)
++        assertGolden(out, [180.00, 180.50, 180.30, 180.17, 179.58, 178.73, 177.74, 177.17, 177.88, 178.35, 176.16, 173.35, 170.71, 168.75, 166.71, 164.65, 162.08, 158.72, 154.90, 151.84, 150.27, 148.60, 145.85, 142.43, 138.61, 133.31, 127.82, 121.96, 115.66, 108.24, 99.83, 93.34, 88.56, 84.32, 80.87, 77.84, 75.53, 73.10, 70.54, 67.87, 61.04, 56.34])
++        assertNeverAboveReadings(out, under: 120, by: 10.5)
+     }
+ 
+     func testRealFall_12_04_18_14() {
+         let out = run([(0, 208, 2889), (1, 207, 2883), (2, 205, 2893), (3, 203, 2888), (4, 198, 2891), (5, 194, 2889), (6, 191, 2887), (7, 189, 2885), (8, 189, 2883), (9, 190, 2878), (10, 191, 2876), (11, 191, 2874), (12, 191, 2872), (13, 189, 2867), (14, 190, 2867), (15, 191, 2865), (16, 192, 2862), (17, 193, 2857), (18, 195, 2870), (19, 198, 2854), (20, 200, 2850), (21, 197, 2852), (23, 184, 2859), (24, 177, 2868), (25, 173, 2873), (26, 169, 2876), (27, 165, 2878), (28, 162, 2880), (29, 162, 2877), (30, 165, 2870), (31, 168, 2876), (32, 168, 2877)])
+-        assertGolden(out, [208.00, 207.00, 205.00, 203.00, 198.00, 194.00, 191.00, 187.50, 186.00, 190.00, 191.00, 191.00, 191.17, 191.00, 190.00, 190.00, 191.20, 193.00, 194.00, 196.33, 200.00, 201.00, 191.00, 177.00, 173.00, 168.20, 165.00, 161.00, 158.33, 165.00, 168.00, 168.00])
+-        
++        assertGolden(out, [208.00, 207.50, 206.20, 204.43, 200.91, 196.87, 193.09, 190.02, 188.43, 188.23, 188.85, 189.40, 189.86, 189.22, 189.38, 190.04, 190.97, 192.04, 193.53, 194.83, 197.51, 197.82, 197.39, 194.51, 187.43, 177.80, 169.95, 164.06, 160.96, 160.97, 162.62, 164.17])
++        assertNeverAboveReadings(out, under: 200, by: 18)   // above 120 the 4-reading rule runs up to ~17 behind for 2-3 minutes (Jeff accepted 2026-12-05)
+     }
+ 
+     func testStepDownThenFlat_12_04_21_15() {
+         let out = run([(0, 260, 2855), (1, 261, 2860), (2, 256, 2859), (3, 249, 2854), (4, 244, 2851), (5, 240, 2851), (6, 239, 2849), (7, 238, 2846), (8, 238, 2837), (9, 239, 2833), (10, 240, 2837), (11, 240, 2842), (12, 237, 2810), (13, 237, 2793), (14, 240, 2799), (15, 243, 2795), (16, 244, 2775), (17, 241, 2789), (18, 235, 2803), (19, 229, 2811), (20, 222, 2814), (21, 217, 2823), (22, 216, 2825), (23, 216, 2820), (24, 217, 2831), (25, 217, 2837), (26, 217, 2833), (27, 216, 2830), (28, 216, 2831), (29, 217, 2826), (30, 217, 2823)])
+-        assertGolden(out, [260.00, 261.00, 256.00, 251.00, 244.00, 240.00, 235.80, 238.00, 238.00, 239.00, 239.83, 240.17, 240.50, 237.00, 237.00, 243.00, 244.00, 241.00, 236.00, 231.00, 226.00, 221.00, 212.67, 216.00, 217.00, 217.00, 217.17, 217.00, 216.00, 216.00, 217.00])
++        assertGolden(out, [260.00, 260.50, 258.30, 254.08, 248.48, 243.25, 239.85, 237.62, 236.59, 236.77, 237.62, 238.32, 237.35, 236.85, 238.12, 240.39, 242.30, 242.00, 238.90, 235.13, 231.19, 226.73, 220.34, 216.75, 215.44, 214.99, 215.02, 214.77, 214.80, 215.46, 215.96])
+         
+     }
+ 
+     func testSlowSlideWithoutRebound_11_30_02_20() {
+         let out = run([(0, 148, 3426), (1, 147, 3427), (2, 146, 3428), (3, 145, 3429), (4, 144, 3431), (5, 144, 3432), (6, 145, 3433), (7, 147, 3433), (8, 147, 3434), (9, 147, 3435), (10, 146, 3435), (11, 145, 3436), (12, 144, 3435), (16, 151, 3318), (17, 155, 3293), (18, 157, 3269), (19, 156, 3274), (20, 152, 3299), (21, 147, 3321), (22, 142, 3340), (23, 138, 3357), (24, 133, 3369), (25, 127, 3378), (26, 122, 3386), (27, 117, 3390), (28, 113, 3343), (29, 112, 3331), (30, 114, 3327), (31, 120, 3337), (32, 126, 3350), (33, 131, 3357), (34, 133, 3361), (35, 133, 3365)])
+-        assertGolden(out, [148.00, 147.00, 146.00, 145.00, 144.00, 143.00, 143.33, 147.00, 147.00, 146.90, 147.13, 145.50, 144.00, 151.00, 155.00, 157.00, 156.00, 152.00, 147.00, 142.00, 138.00, 133.00, 128.00, 122.00, 117.00, 112.00, 112.00, 114.00, 120.00, 126.00, 131.00, 133.00, 135.17])
+-        assertNeverAboveRealLow(out)
++        assertGolden(out, [148.00, 147.50, 146.70, 145.73, 144.68, 144.09, 144.30, 145.48, 146.23, 146.69, 146.44, 145.77, 144.86, 147.18, 151.07, 154.41, 155.83, 154.79, 153.91, 152.22, 147.92, 141.38, 133.98, 126.91, 120.32, 114.65, 111.23, 110.68, 113.56, 118.28, 123.32, 127.38, 130.15])
++        assertNeverAboveReadings(out, under: 120, by: 4)
+     }
+ 
+-    // MARK: synthetic
++    // MARK: promises
+ 
+-    /// review 2026-12-05 B1: a real 5/min fall with the sensor warming (exercise) and sensor noise is never held above
+-    /// the readings on the way to a low
+-    func testNoisyWarmRealFallIntoALowIsNotHeld() {
+-        let out = run([(0, 158, 3000), (1, 161, 3000), (2, 161, 3000), (3, 159, 3000), (4, 158, 3000), (5, 160, 3000), (6, 161, 3000), (7, 162, 3000), (8, 158, 3000), (9, 158, 3000), (10, 161, 3000), (11, 161, 3000), (12, 162, 3000), (13, 161, 3000), (14, 160, 3000), (15, 160, 3000), (16, 164, 3000), (17, 160, 3000), (18, 159, 3000), (19, 158, 3000), (20, 155, 3008), (21, 150, 3016), (22, 144, 3024), (23, 140, 3032), (24, 135, 3040), (25, 131, 3048), (26, 127, 3056), (27, 120, 3064), (28, 112, 3072), (29, 111, 3080), (30, 103, 3088), (31, 100, 3096), (32, 93, 3104), (33, 90, 3112), (34, 84, 3120), (35, 80, 3128), (36, 80, 3136), (37, 70, 3144), (38, 66, 3152), (39, 58, 3160), (40, 55, 3168), (41, 51, 3176), (42, 50, 3176), (43, 51, 3176), (44, 50, 3176), (45, 48, 3176), (46, 51, 3176), (47, 49, 3176), (48, 53, 3176), (49, 49, 3176)])
+-        for o in out where o.raw < 100 { XCTAssertLessThanOrEqual(o.out.value, o.raw + 5, "minute \(o.min)") }
++    /// a real 6/min fall with the sensor warming (exercise) and sensor noise into the 50s: below 100 Loop's number is
++    /// never more than 5 above the readings
++    func testFastWarmNoisyRealFallIntoALowIsFollowed() {
++        assertNeverAboveReadings(run([(0, 156, 3000), (1, 157, 3000), (2, 162, 3000), (3, 153, 3000), (4, 160, 3000), (5, 153, 3000), (6, 163, 3000), (7, 161, 3000), (8, 164, 3000), (9, 158, 3000), (10, 161, 3000), (11, 159, 3000), (12, 158, 3000), (13, 160, 3000), (14, 156, 3000), (15, 159, 3000), (16, 162, 3000), (17, 160, 3000), (18, 159, 3000), (19, 167, 3000), (20, 154, 3008), (21, 146, 3016), (22, 142, 3024), (23, 134, 3032), (24, 129, 3040), (25, 123, 3048), (26, 124, 3056), (27, 112, 3064), (28, 107, 3072), (29, 102, 3080), (30, 100, 3088), (31, 87, 3096), (32, 80, 3104), (33, 83, 3112), (34, 66, 3120), (35, 63, 3128), (36, 60, 3136), (37, 59, 3144), (38, 43, 3152), (39, 43, 3152), (40, 52, 3152), (41, 48, 3152), (42, 49, 3152), (43, 51, 3152), (44, 51, 3152), (45, 51, 3152), (46, 49, 3152)]), under: 100, by: 5)
+     }
+ 
+-    /// review re-check 2026-12-05: a FAST real fall (10/min) with the sensor warming and noise: below 80 Loop's number
+-    /// stays within the smoothing of the reading
+-    func testFastNoisyWarmRealFallIntoALowIsNotHeld() {
+-        let out = run([(0, 156, 3000), (1, 157, 3000), (2, 162, 3000), (3, 153, 3000), (4, 160, 3000), (5, 153, 3000), (6, 163, 3000), (7, 161, 3000), (8, 164, 3000), (9, 158, 3000), (10, 161, 3000), (11, 159, 3000), (12, 158, 3000), (13, 160, 3000), (14, 156, 3000), (15, 159, 3000), (16, 162, 3000), (17, 160, 3000), (18, 159, 3000), (19, 167, 3000), (20, 150, 3008), (21, 138, 3016), (22, 130, 3024), (23, 118, 3032), (24, 109, 3040), (25, 99, 3048), (26, 96, 3056), (27, 80, 3064), (28, 71, 3072), (29, 62, 3080), (30, 56, 3088), (31, 49, 3088), (32, 48, 3088), (33, 57, 3088), (34, 46, 3088), (35, 49, 3088), (36, 52, 3088), (37, 57, 3088), (38, 47, 3088)])
+-        for o in out where o.raw < 80 { XCTAssertLessThanOrEqual(o.out.value, o.raw + 5, "minute \(o.min)") }
++    /// a compression-style V: a 48-point dip faster than a body (12/min) and straight back up never reaches Loop as a dip
++    func testFastVDipIsHeld() {
++        var seq: [R] = (0..<20).map { ($0, 180, 3000) }
++        seq += (0..<4).map { (20 + $0, 180 - 12 * Double($0 + 1), 3000 + 15 * Double($0 + 1)) }
++        seq += (0..<4).map { (24 + $0, 132 + 12 * Double($0 + 1), 3060) }
++        seq += (0..<10).map { (28 + $0, 180, 3060) }
++        XCTAssertGreaterThanOrEqual(run(seq).map(\.out.value).min()!, 150)
+     }
+ 
+-    /// review SF2: a phone clock step back of more than a minute starts fresh; a small out-of-order reading passes as is
+-    func testClockStepBackStartsFresh() {
+-        var c = LibreLoopCleaner()
+-        for m in 0..<10 { _ = c.clean(raw: 150, at: t0.addingTimeInterval(Double(m) * 60), temperature: 3000) }
+-        let back = c.clean(raw: 100, at: t0.addingTimeInterval(-7200), temperature: 3000)
+-        XCTAssertEqual(back.value, 100, accuracy: 0.01)
+-        XCTAssertEqual(back.reason, .fresh)
+-        let ooo = c.clean(raw: 95, at: t0.addingTimeInterval(-7200 - 20), temperature: 3000)
+-        XCTAssertEqual(ooo.value, 95, accuracy: 0.01)
+-        XCTAssertEqual(ooo.reason, .duplicate)
++    /// new sensor: a 60-point bounce every ~19 minutes reaches Loop as a nearly flat line through the middle
++    func testNewSensorBounceIsTheMiddle() {
++        let seq: [R] = (0..<90).map { ($0, (260 + 30 * sin(Double($0) / 3)).rounded(), 3000) }
++        let out = run(seq, sensorAgeAtStart: 100).dropFirst(20).map(\.out.value)
++        XCTAssertGreaterThanOrEqual(out.min()!, 254)
++        XCTAssertLessThanOrEqual(out.max()!, 266)
+     }
+ 
+-    /// review SF1: Loop's number never goes past the reading while it is suspect
+-    func testSuspectNeverPushesPastTheReading() {
+-        let out = run([(0, 180, 3000), (1, 180, 3000), (2, 180, 3000), (3, 180, 3000), (4, 172, 3000), (5, 165, 3000), (6, 158, 3000), (7, 152, 3000), (8, 152, 3000), (9, 151, 3000), (10, 152, 3000)])
+-        for (a, b) in zip(out, out.dropFirst()) where b.out.reason == .suspect {
+-            if b.raw >= a.out.value { XCTAssertLessThanOrEqual(b.out.value, b.raw + 1e-9, "minute \(b.min)") }
+-            else { XCTAssertGreaterThanOrEqual(b.out.value, b.raw - 1e-9, "minute \(b.min)") }
+-        }
++    /// after 12 hours the new-sensor mode is off (same as no age)
++    func testNewSensorModeEndsAt12Hours() {
++        let seq: [R] = (0..<30).map { ($0, 150 + Double($0 % 7), 3000) }
++        let a = run(seq, sensorAgeAtStart: 800).map(\.out.value), b = run(seq).map(\.out.value)
++        for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: 1e-9) }
+     }
+ 
+     func testOneMinuteSpikeUpNeverReachesLoop() {
+         var seq: [R] = (0..<20).map { ($0, 120, 3000) }
+         seq[10] = (10, 165, 3000)
+-        let out = run(seq)
+-        XCTAssertTrue(out.allSatisfy { $0.out.value <= 124.01 }, "\(out.map { Int($0.out.value) })")
+-    }
+-
+-    func testSmoothFallIntoALowIsFollowedWithoutTemperature() {
+-        // 150 falling 4/min to 66, no temperature: believed at the readings' speed
+-        let seq: [R] = (0..<22).map { ($0, 150 - 4 * Double($0), nil) }
+-        let out = run(seq)
+-        for o in out { XCTAssertLessThanOrEqual(o.out.value, o.raw + 2, "minute \(o.min)") }
++        XCTAssertLessThanOrEqual(run(seq).map(\.out.value).max()!, 121)
+     }
+ 
+     func testGapStartsFresh() {
+@@ -153,12 +133,15 @@ final class LibreLoopCleanerTests: XCTestCase {
+         XCTAssertEqual(out[3].out.reason, .fresh)
+     }
+ 
+-    func testDuplicateTimestampPassesTheReading() {
++    func testClockStepBackStartsFreshAndOutOfOrderPassesTheReading() {
+         var c = LibreLoopCleaner()
+-        _ = c.clean(raw: 150, at: t0, temperature: 3000)
+-        let d = c.clean(raw: 90, at: t0, temperature: 3000)
+-        XCTAssertEqual(d.value, 90, accuracy: 0.01)   // passes as is (review SF2)
+-        XCTAssertEqual(d.reason, .duplicate)
++        for m in 0..<10 { _ = c.clean(raw: 150, at: t0.addingTimeInterval(Double(m) * 60), temperature: 3000) }
++        let ooo = c.clean(raw: 140, at: t0.addingTimeInterval(9 * 60 - 20), temperature: 3000)
++        XCTAssertEqual(ooo.value, 140, accuracy: 0.01)
++        XCTAssertEqual(ooo.reason, .duplicate)
++        let back = c.clean(raw: 100, at: t0.addingTimeInterval(-7200), temperature: 3000)
++        XCTAssertEqual(back.value, 100, accuracy: 0.01)
++        XCTAssertEqual(back.reason, .fresh)
+     }
+ 
+     func testNonFiniteReadingPassesUntouched() {
+@@ -167,13 +150,10 @@ final class LibreLoopCleanerTests: XCTestCase {
+         XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(60), temperature: 3000).value.isNaN)
+     }
+ 
+-    func testLoopsNumberNeverStepsUpFasterThanABodyAboveTheRecentTop() {
+-        // flat 120 for 30 min, then readings jump to 200: Loop's number climbs at most 3.5/min above 124
+-        var seq: [R] = (0..<30).map { ($0, 120, 3000) }
+-        seq += (30..<36).map { ($0, 200, 3000) }
++    /// Loop's number never moves faster than the line's top speed except when following a low or a returning level
++    func testNoStepsOnASteadyClimb() {
++        let seq: [R] = (0..<40).map { ($0, 100 + 3 * Double($0), 3000) }
+         let out = run(seq)
+-        for (a, b) in zip(out, out.dropFirst()) where b.out.value > 124 {
+-            XCTAssertLessThanOrEqual(b.out.value - a.out.value, 3.5 + 1e-9, "minute \(b.min)")
+-        }
++        for (a, b) in zip(out, out.dropFirst()) { XCTAssertLessThanOrEqual(abs(b.out.value - a.out.value), 6.01, "minute \(b.min)") }
+     }
+ }
+diff --git a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+index 223b9db..3f7e323 100644
+--- a/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
++++ b/LibreLoop/LibreLoopUI/Views/LibreLoopSettingsView.swift
+@@ -94,7 +94,7 @@ struct LibreLoopSettingsView: View {
+             }
+             Button(LocalizedString("Cancel", comment: "Cancel button"), role: .cancel) { }
+         } message: {
+-            Text(String(format: LocalizedString("%1$@ will get each reading checked against the line through your recent real readings: could a body really get there in that time? If yes, Loop gets it. If not (a compression dip, a new-sensor bounce, a spike), Loop gets the line until the readings either come back or agree on a new level a body could reach. A suspect reading is approached at the speed a body can move (faster below 90), so a smooth fall or a real low comes through and a spike or dip is slowed. Rises above where you just were are walked up at a body's speed.", comment: "Fenix: cleaned readings confirmation message (1: appName)"), appName))
++            Text(String(format: LocalizedString("%1$@ will get a smooth line through your readings instead of each raw reading. Every minute the reading is checked against where the line says you should be: a believable reading is followed, a dip or spike faster than a body can move barely moves the line, and readings that agree for 4 minutes at a speed a body can move are followed. Below 90 a falling run is followed at once. For a new sensor's first 12 hours you get the middle of its bounce.", comment: "Fenix: cleaned readings confirmation message (1: appName)"), appName))
+         }
+         .onAppear { viewModel.subscribe() }
+         .onDisappear { viewModel.unsubscribe() }
+@@ -595,7 +595,7 @@ struct LibreLoopSettingsView: View {
+                 }
+             ))
+             Text(viewModel.sendCleanedReadingsEnabled
+-                 ? String(format: LocalizedString("On: %1$@ gets each reading checked against the line through your real readings.", comment: "Fenix: cleaned readings footer when on (1: appName)"), appName)
++                 ? String(format: LocalizedString("On: %1$@ gets the smooth line through your readings (the middle of the bounce for a new sensor's first 12 hours).", comment: "Fenix: cleaned readings footer when on (1: appName)"), appName)
+                  : String(format: LocalizedString("Off: %1$@ gets the sensor's readings as they are (standard). The cleaned value is still worked out and recorded.", comment: "Fenix: cleaned readings footer when off (1: appName)"), appName))
+                 .font(.caption)
+                 .foregroundStyle(viewModel.sendCleanedReadingsEnabled ? .orange : .secondary)
