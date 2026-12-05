@@ -3,6 +3,8 @@ Shows "~N U" = 200 U (Pod.reservoirCapacity; Jeff fills every pod to 200) minus 
 pumpManager.reservoirLevel, which feeds DoseStore reservoir values, is untouched. Tests: OmniTests/FenixReservoirEstimateTests (4), OmniTests 222 pass.
 Jeff asked 2026-11-23 05:43 CT; ships in the next fixes build (05:46).
 
+Ported 2026-12-04 to OmnipodKit 3580848 (upstream renamed ReservoirLevel -> PodReservoirLevel; logic unchanged).
+
 diff --git a/OmnipodKit/OmniTests/FenixReservoirEstimateTests.swift b/OmnipodKit/OmniTests/FenixReservoirEstimateTests.swift
 new file mode 100644
 index 0000000..d1d4bdd
@@ -48,7 +50,7 @@ index 0000000..d1d4bdd
 +    }
 +}
 diff --git a/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift b/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
-index 1900a5a..fff1f1d 100644
+index 26c55a8..13feb92 100644
 --- a/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
 +++ b/OmnipodKit/OmnipodKit/PumpManagerUI/OmniHUDProvider.swift
 @@ -8,6 +8,7 @@
@@ -98,13 +100,13 @@ index 1900a5a..fff1f1d 100644
  }
  
 diff --git a/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift b/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
-index e3f0ec0..17921f0 100644
+index a7afc32..6ba9954 100644
 --- a/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
 +++ b/OmnipodKit/OmnipodKit/PumpManagerUI/Views/OmniReservoirView.swift
 @@ -39,6 +39,7 @@ final class OmniReservoirView: LevelHUDView, NibLoadable {
      }
  
-     private var reservoirLevel: ReservoirLevel?
+     private var reservoirLevel: PodReservoirLevel?
 +    private var estimatedRemaining: Double?
      private var lastUpdateDate: Date?
      private var reservoirLevelHighlightState = ReservoirLevelHighlightState.normal
@@ -128,8 +130,8 @@ index e3f0ec0..17921f0 100644
          })
      }
      
--    func update(level: ReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState) {
-+    func update(level: ReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState, estimatedRemaining: Double? = nil) {
+-    func update(level: PodReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState) {
++    func update(level: PodReservoirLevel?, at date: Date, reservoirLevelHighlightState: ReservoirLevelHighlightState, estimatedRemaining: Double? = nil) {
          self.reservoirLevel = level
 +        self.estimatedRemaining = estimatedRemaining
          self.lastUpdateDate = date
