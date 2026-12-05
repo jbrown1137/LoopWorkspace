@@ -1,10 +1,11 @@
 Fenix fenix-14 (2026-12-05): LibreLoop cleaner "smooth line" (replaces fenix-13's rules v3; chosen by Jeff 08:47 from
 charts and a 74/164-version test over all his minute data). Loop gets a smooth line (level + speed, believability weight
-on every reading, 4-reading rule at body speed <= 6/min, lows below 90 followed at once, new-sensor mode = 20-min
-average for the first 12 h from the sensor's own age). Same switch "Send cleaned readings", new key V4 (starts OFF).
-Python reference loopkit-lab analysis/cgm/cleaner_sl.py; exact mirror (mirror_check_sl.py, 157k minutes, 0 mismatches);
-LibreLoopCleanerTests 19/19 on swift 6.1. Review 2026-12-05 B1 + SF2 fixed (new-sensor value never above the line in the low zone; falls under 120 believed up to 12/min). Over all minute data: fake drops ~60 % removed, real drops <= 9.6 above the
-readings under 120 (0 minutes > 10 above under 100), steady 5/min real fall <= 4 late, 6/min <= 25.
+on every reading, 4-reading rule at body speed <= 6/min, lows below 90 followed at once and from 120 when falling
+>= 6/min, new-sensor mode = 20-min average for the first 12 h from the sensor's own age). Same switch "Send cleaned
+readings", new key V4 (starts OFF). Python reference loopkit-lab analysis/cgm/cleaner_sl.py; exact mirror
+(mirror_check_sl.py, 157k minutes, 0 mismatches); LibreLoopCleanerTests 20/20 on swift 6.1. Review 2026-12-05 B1 + SF2
+fixed (new-sensor value never above the line in the low zone; falls under 120 believed up to 12/min; 8-12/min falls
+followed from 120). Over all minute data: fake drops ~60 % removed, real drops <= 10 above the readings under 120.
 
 diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCGMManager.swift
 index 10f06dd..c739159 100644
@@ -48,10 +49,10 @@ index 5f07252..46d0133 100644
          if mirrorFullSensorData {
              raw["fenixMirrorFullSensorData"] = true
 diff --git a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
-index 8ee778e..04373e5 100644
+index 8ee778e..09b2689 100644
 --- a/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
 +++ b/LibreLoop/LibreLoop/LibreLoopCGMManager/LibreLoopCleaner.swift
-@@ -2,27 +2,29 @@
+@@ -2,27 +2,30 @@
  //  LibreLoopCleaner.swift
  //  LibreLoop
  //
@@ -91,7 +92,8 @@ index 8ee778e..04373e5 100644
 +//    - Coming back up to where the line was in the last 30 minutes is believed at once (the dip is over).
 +//    - Smooth readings are followed closely, choppy ones averaged (so it follows the sugar getting steeper, shallower
 +//      or flat).
-+//    - Lows: below 90, a falling run of readings (their own line falling >= 2/min) is followed closely at once; under
++//    - Lows: below 90, a falling run of readings (their own line falling >= 2/min) is followed closely at once (from
++//      120 already when it falls >= 6/min); under
 +//      120 a fall is believed by persistence up to 12/min (a hidden real low costs more than a leaked dip).
 +//    - New sensor (its first 12 hours, from the sensor's own age): its readings bounce 50-60 points every 15-20 min,
 +//      so Loop gets the middle of the bounce (the 20-minute average), fading out over the 12th hour. From 140 down to
@@ -101,7 +103,7 @@ index 8ee778e..04373e5 100644
  //
  
  import Foundation
-@@ -30,23 +32,28 @@ import Foundation
+@@ -30,23 +33,28 @@ import Foundation
  public struct LibreLoopCleaner {
  
      public struct Config: Equatable {
@@ -142,7 +144,7 @@ index 8ee778e..04373e5 100644
      }
  
      public struct Output: Equatable {
-@@ -54,164 +61,104 @@ public struct LibreLoopCleaner {
+@@ -54,164 +62,107 @@ public struct LibreLoopCleaner {
          public var reason: Reason
          /// value - raw
          public var offset: Double
@@ -299,7 +301,8 @@ index 8ee778e..04373e5 100644
 +        let top = levels.filter { t - $0.t <= 30 }.map(\.y).max() ?? L0
 +        if e > 0 && y <= top + n.jitter { w = 1 }
 +        let r5 = raw.filter { t - $0.t <= 5.5 }
-+        let falling = r5.count >= 3 && Self.slope(r5, around: t) <= -2
++        let s5 = r5.count >= 3 ? Self.slope(r5, around: t) : 0
++        let falling = r5.count >= 3 && s5 <= -2
 +        // how choppy the last 15 min were: smooth readings are followed closely, choppy ones averaged
 +        var chop = 1.0
 +        if raw.count > 3 {
@@ -323,7 +326,9 @@ index 8ee778e..04373e5 100644
 +        let k = min(1, max(0, (chop - 1.5) / 2))
 +        var a = n.alphaSmooth + (n.alpha - n.alphaSmooth) * k
 +        var b = n.betaSmooth + (n.beta - n.betaSmooth) * k
-+        let lowRule = y < n.low && e < 0 && falling
++        // ... and already from lowZone when the readings fall 6/min or faster (a very fast real fall must not be shown
++        // high in the 120-90 band; review re-check 2026-12-05)
++        let lowRule = e < 0 && ((y < n.low && falling) || (y < n.lowZone && r5.count >= 3 && s5 <= -6))
 +        if lowRule { w = 1; a = max(a, 0.8); b = max(b, 0.15) }      // lows: follow closely
 +        let L = Lp + a * w * e
 +        level = L
@@ -385,7 +390,7 @@ index 8ee778e..04373e5 100644
      }
  }
 diff --git a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
-index 663b1ab..5018c2a 100644
+index 663b1ab..f838507 100644
 --- a/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 +++ b/LibreLoop/LibreLoopTests/LibreLoopCleanerTests.swift
 @@ -2,10 +2,10 @@
@@ -444,7 +449,7 @@ index 663b1ab..5018c2a 100644
          }
      }
  
-@@ -50,101 +43,109 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -50,101 +43,122 @@ final class LibreLoopCleanerTests: XCTestCase {
  
      func testCompression_11_29_20_08() {
          let out = run([(0, 138, 2691), (1, 138, 2702), (2, 139, 2706), (3, 140, 2700), (4, 141, 2701), (5, 144, 2703), (6, 146, 2707), (7, 148, 2703), (8, 151, 2705), (9, 152, 2708), (10, 154, 2709), (11, 154, 2716), (12, 155, 2714), (13, 156, 2708), (14, 159, 2704), (15, 163, 2702), (16, 166, 2695), (17, 168, 2692), (18, 169, 2677), (19, 173, 2700), (20, 174, 2716), (21, 171, 2733), (22, 162, 2750), (23, 150, 2760), (24, 139, 2768), (25, 132, 2760), (26, 130, 2758), (27, 133, 2751), (28, 139, 2753), (29, 146, 2752), (30, 152, 2745), (31, 157, 2756), (32, 162, 2768), (33, 164, 2768), (34, 160, 2771), (35, 159, 2768), (36, 162, 2758), (37, 167, 2772), (38, 171, 2780), (39, 173, 2785), (40, 170, 2771)])
@@ -466,7 +471,7 @@ index 663b1ab..5018c2a 100644
          let out = run([(0, 168, 3018), (1, 169, 3015), (2, 170, 3012), (3, 171, 3013), (4, 172, 3022), (5, 173, 3022), (6, 175, 3027), (7, 176, 3027), (8, 177, 3031), (9, 176, 3047), (10, 175, 3039), (11, 176, 3017), (12, 178, 3000), (13, 182, 3020), (14, 184, 2978), (15, 184, 3020), (16, 184, 3045), (17, 184, 3072), (18, 177, 3097), (19, 167, 3126), (20, 154, 3152), (21, 139, 3184), (22, 129, 3209), (23, 122, 3236), (24, 117, 3254), (25, 113, 3253), (26, 111, 3255), (27, 117, 3251), (28, 136, 3259), (29, 156, 3268), (30, 172, 3274), (31, 182, 3282), (32, 188, 3242), (33, 193, 3231), (34, 195, 3264)])
 -        assertGolden(out, [168.00, 169.00, 170.00, 171.00, 172.00, 173.00, 174.00, 176.00, 177.25, 178.00, 176.40, 176.00, 176.00, 179.00, 184.00, 186.00, 186.00, 184.67, 179.67, 174.67, 169.67, 164.67, 159.67, 154.67, 149.67, 144.67, 139.67, 134.67, 136.00, 160.00, 172.00, 182.00, 188.00, 191.50, 195.00])
 -        assertDipHidden(out, atLeast: 5)
-+        assertGolden(out, [168.00, 168.50, 169.30, 170.27, 171.32, 172.41, 174.00, 175.38, 176.62, 176.76, 176.24, 176.34, 177.35, 179.91, 182.39, 183.77, 184.46, 184.74, 182.38, 180.73, 176.59, 170.23, 162.55, 153.99, 139.73, 123.42, 114.21, 112.60, 119.91, 125.27, 133.76, 143.74, 154.05, 158.23, 164.68])
++        assertGolden(out, [168.00, 168.50, 169.30, 170.27, 171.32, 172.41, 174.00, 175.38, 176.62, 176.76, 176.24, 176.34, 177.35, 179.91, 182.39, 183.77, 184.46, 184.74, 182.38, 180.73, 176.59, 170.23, 162.55, 153.99, 123.60, 113.92, 109.46, 110.50, 119.25, 125.55, 134.75, 145.23, 155.88, 160.72, 167.58])
 +        
      }
  
@@ -481,7 +486,7 @@ index 663b1ab..5018c2a 100644
          let out = run([(0, 180, 2934), (1, 181, 2925), (2, 180, 2927), (3, 180, 2935), (4, 179, 2921), (5, 178, 2922), (6, 177, 2922), (7, 177, 2916), (8, 179, 2912), (9, 179, 2913), (10, 174, 2913), (11, 171, 2899), (12, 169, 2874), (13, 168, 2876), (14, 166, 2888), (15, 164, 2889), (16, 161, 2897), (17, 157, 2896), (18, 153, 2905), (19, 151, 2897), (20, 151, 2896), (21, 149, 2904), (22, 145, 2906), (23, 141, 2906), (24, 137, 2901), (25, 125, 2891), (26, 118, 2892), (27, 112, 2899), (28, 106, 2888), (29, 101, 2898), (30, 96, 2896), (31, 92, 2899), (32, 89, 2909), (33, 85, 2921), (34, 82, 2916), (35, 79, 2911), (36, 77, 2905), (37, 74, 2894), (38, 71, 2881), (39, 68, 2874), (40, 60, 2877), (41, 56, 2871)])
 -        assertGolden(out, [180.00, 181.00, 180.00, 180.00, 179.25, 178.50, 177.00, 176.50, 176.33, 179.00, 174.00, 171.00, 169.00, 168.00, 165.70, 164.00, 161.00, 157.00, 153.00, 150.50, 148.00, 149.00, 147.00, 141.00, 137.00, 125.00, 118.00, 112.00, 106.00, 101.00, 96.00, 91.00, 87.33, 85.00, 81.67, 78.60, 76.00, 74.00, 71.25, 68.20, 60.00, 56.00])
 -        assertNeverAboveRealLow(out)
-+        assertGolden(out, [180.00, 180.50, 180.30, 180.17, 179.58, 178.73, 177.74, 177.17, 177.88, 178.35, 176.16, 173.35, 170.71, 168.75, 166.71, 164.65, 162.08, 158.72, 154.90, 151.84, 150.27, 148.60, 145.85, 142.43, 138.61, 133.31, 127.44, 119.89, 110.90, 103.50, 97.15, 91.96, 87.98, 84.19, 80.96, 78.04, 75.75, 73.31, 70.71, 68.00, 61.08, 56.36])
++        assertGolden(out, [180.00, 180.50, 180.30, 180.17, 179.58, 178.73, 177.74, 177.17, 177.88, 178.35, 176.16, 173.35, 170.71, 168.75, 166.71, 164.65, 162.08, 158.72, 154.90, 151.84, 150.27, 148.60, 145.85, 142.43, 138.61, 133.31, 120.48, 112.77, 106.34, 101.05, 96.06, 91.66, 88.08, 84.48, 81.31, 78.37, 76.04, 73.53, 70.89, 68.05, 61.10, 56.36])
 +        assertNeverAboveReadings(out, under: 120, by: 10.5)
      }
  
@@ -556,6 +561,20 @@ index 663b1ab..5018c2a 100644
 +        g += Array(repeating: 55, count: 20)
 +        let seq: [R] = g.enumerated().map { ($0.offset, $0.element, 3000) }
 +        assertNeverAboveReadings(run(seq), under: 80, by: 15)
++    }
++
++    /// a compression-style V: a 48-point dip faster than a body (12/min) and straight back up never reaches Loop as a dip
++    /// review re-check SF2: 8-12/min falls are followed from 120 down (not only from 90); new or mature sensor
++    func testVeryFastRealFallIsFollowedFrom120() {
++        for rate in [8.0, 10.0, 12.0] {
++            for age: Double? in [nil, 300] {
++                var g: [Double] = Array(repeating: 150, count: 15); var x = 150.0
++                while x > 60 { x = max(60, x - rate); g.append(x) }
++                g += Array(repeating: 60, count: 10)
++                let seq: [R] = g.enumerated().map { ($0.offset, $0.element, 3000) }
++                assertNeverAboveReadings(run(seq, sensorAgeAtStart: age), under: 110, by: 6)
++            }
++        }
      }
  
 -    /// review SF1: Loop's number never goes past the reading while it is suspect
@@ -565,7 +584,6 @@ index 663b1ab..5018c2a 100644
 -            if b.raw >= a.out.value { XCTAssertLessThanOrEqual(b.out.value, b.raw + 1e-9, "minute \(b.min)") }
 -            else { XCTAssertGreaterThanOrEqual(b.out.value, b.raw - 1e-9, "minute \(b.min)") }
 -        }
-+    /// a compression-style V: a 48-point dip faster than a body (12/min) and straight back up never reaches Loop as a dip
 +    func testFastVDipIsHeld() {
 +        var seq: [R] = (0..<20).map { ($0, 180, 3000) }
 +        seq += (0..<4).map { (20 + $0, 180 - 12 * Double($0 + 1), 3000 + 15 * Double($0 + 1)) }
@@ -605,7 +623,7 @@ index 663b1ab..5018c2a 100644
      }
  
      func testGapStartsFresh() {
-@@ -153,12 +154,15 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -153,12 +167,15 @@ final class LibreLoopCleanerTests: XCTestCase {
          XCTAssertEqual(out[3].out.reason, .fresh)
      }
  
@@ -626,7 +644,7 @@ index 663b1ab..5018c2a 100644
      }
  
      func testNonFiniteReadingPassesUntouched() {
-@@ -167,13 +171,10 @@ final class LibreLoopCleanerTests: XCTestCase {
+@@ -167,13 +184,10 @@ final class LibreLoopCleanerTests: XCTestCase {
          XCTAssertTrue(c.clean(raw: .nan, at: t0.addingTimeInterval(60), temperature: 3000).value.isNaN)
      }
  
