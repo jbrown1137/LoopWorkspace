@@ -12,6 +12,8 @@ on:
 jobs:
   test:
     runs-on: xcode-27
+    env:
+      TEAMID: ${{ secrets.TEAMID }}   # ad-hoc signing keeps the app's entitlements (app group) so the test host can launch
     timeout-minutes: 150
     steps:
       - name: Select Xcode version
@@ -31,7 +33,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build -workspace LoopWorkspace.xcworkspace -scheme LoopWorkspace -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- 2>&1 | tee build_sim.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+            -derivedDataPath dd CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual PROVISIONING_PROFILE_SPECIFIER= DEVELOPMENT_TEAM=$TEAMID LOOP_DEVELOPMENT_TEAM=$TEAMID 2>&1 | tee build_sim.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build_sim.log || { echo "::error::simulator build failed"; tail -80 build_sim.log; exit 1; }
       - name: Test
         run: |
@@ -39,7 +41,7 @@ jobs:
           for s in ${{ inputs.schemes }}; do
             echo "::group::$s"
             xcodebuild test -workspace LoopWorkspace.xcworkspace -scheme "$s" -destination "id=${{ steps.sim.outputs.udid }}" \
-              -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- 2>&1 | tee "test_$s.log" | grep -E "Executed [0-9]+ tests|error:|failed|TEST (SUCCEEDED|FAILED)" || true
+              -derivedDataPath dd CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual PROVISIONING_PROFILE_SPECIFIER= DEVELOPMENT_TEAM=$TEAMID LOOP_DEVELOPMENT_TEAM=$TEAMID 2>&1 | tee "test_$s.log" | grep -E "Executed [0-9]+ tests|error:|failed|TEST (SUCCEEDED|FAILED)" || true
             echo "::endgroup::"
             grep -q "TEST SUCCEEDED" "test_$s.log" || { echo "::error::$s failed"; tail -80 "test_$s.log"; exit 1; }
           done
