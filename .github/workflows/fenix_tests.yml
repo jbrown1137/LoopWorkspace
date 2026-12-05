@@ -1,0 +1,44 @@
+# Fenix: run the unit tests with all patches applied, on GitHub's Mac (no signing, no upload). Manual start only.
+name: Fenix tests
+run-name: Fenix tests (${{ github.ref_name }})
+on:
+  workflow_dispatch:
+    inputs:
+      schemes:
+        description: "space-separated test schemes"
+        default: "LibreLoop LoopTests"
+        required: false
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 150
+    steps:
+      - name: Select Xcode version
+        run: "sudo xcode-select --switch /Applications/Xcode_27.1.app/Contents/Developer"
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Apply patches
+        run: git apply ./patches/* --allow-empty -v --whitespace=fix
+      - name: Pick a simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> $GITHUB_OUTPUT; echo "simulator $UDID"
+          xcrun simctl boot "$UDID" || true
+      - name: Test
+        run: |
+          set -o pipefail
+          for s in ${{ inputs.schemes }}; do
+            echo "::group::$s"
+            xcodebuild test -workspace LoopWorkspace.xcworkspace -scheme "$s" -destination "id=${{ steps.sim.outputs.udid }}" \
+              -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- 2>&1 | tee "test_$s.log" | grep -E "Executed [0-9]+ tests|error:|failed|TEST (SUCCEEDED|FAILED)" || true
+            echo "::endgroup::"
+            grep -q "TEST SUCCEEDED" "test_$s.log" || { echo "::error::$s failed"; tail -80 "test_$s.log"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-logs
+          path: test_*.log

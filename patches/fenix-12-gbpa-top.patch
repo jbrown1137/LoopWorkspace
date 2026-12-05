@@ -1,0 +1,332 @@
+Fenix fenix-12 (2026-12-05): "GBPA Top % (Fenix)". Glucose Based Partial Application keeps its ramp (20% near target,
+rising to the top at 200 mg/dL); the top (stock 80%) becomes a setting, 20-80%, off = stock 80. Never more than stock.
+New AlgorithmInput.glucoseBasedApplicationFactorMax (default nil = 0.8), set only by LoopCycle from the setting.
+Jeff asked 2026-12-05 01:14/01:17. Tests: LoopAlgorithm 215/215 (2 new) on swift 6.1.
+
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInput.swift b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInput.swift
+index 4a88b4c..f4040ab 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInput.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInput.swift
+@@ -56,12 +56,16 @@ public protocol AlgorithmInput {
+     /// When nil it is computed from `glucoseHistory` if that holds at least a day of readings; otherwise
+     /// the band runs at full depth.
+     var volatilityBaseline: Double? { get }
++    /// Fenix fenix-12: the top of the `glucoseBasedApplicationFactor` ramp (stock 0.8), used only while that experiment
++    /// is on. nil = stock 0.8; values are kept within 0.2...0.8 (never above stock, never below the ramp's floor).
++    var glucoseBasedApplicationFactorMax: Double? { get }
+ }
+ 
+ public extension AlgorithmInput {
+     var emulation: AlgorithmEmulationOptions? { nil }
+     var experiments: Set<ExperimentOption> { [] }
+     var volatilityBaseline: Double? { nil }
++    var glucoseBasedApplicationFactorMax: Double? { nil }
+ }
+ 
+ extension AlgorithmInput {
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInputFixture.swift b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInputFixture.swift
+index 1c6ecc8..3cfe945 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInputFixture.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/AlgorithmInputFixture.swift
+@@ -39,6 +39,7 @@ public struct AlgorithmInputFixture: AlgorithmInput {
+     /// Optional experiments; absent in existing fixtures, which therefore run standard LoopAlgorithm.
+     public var experiments: Set<ExperimentOption> = []
+     public var volatilityBaseline: Double?
++    public var glucoseBasedApplicationFactorMax: Double?
+ 
+     public var recommendationInsulinModel: InsulinModel {
+         recommendationInsulinType.insulinModel
+@@ -152,6 +153,7 @@ extension AlgorithmInputFixture: Codable {
+         self.emulation = try container.decodeIfPresent(AlgorithmEmulationOptions.self, forKey: .emulation)
+         self.experiments = Set(try container.decodeIfPresent([ExperimentOption].self, forKey: .experiments) ?? [])
+         self.volatilityBaseline = try container.decodeIfPresent(Double.self, forKey: .volatilityBaseline)
++        self.glucoseBasedApplicationFactorMax = try container.decodeIfPresent(Double.self, forKey: .glucoseBasedApplicationFactorMax)
+     }
+ 
+     public func encode(to encoder: Encoder) throws {
+@@ -191,6 +193,7 @@ extension AlgorithmInputFixture: Codable {
+             try container.encode(experiments.map(\.rawValue).sorted(), forKey: .experiments)
+         }
+         try container.encodeIfPresent(volatilityBaseline, forKey: .volatilityBaseline)
++        try container.encodeIfPresent(glucoseBasedApplicationFactorMax, forKey: .glucoseBasedApplicationFactorMax)
+     }
+ 
+     private enum CodingKeys: String, CodingKey {
+@@ -216,6 +219,7 @@ extension AlgorithmInputFixture: Codable {
+         case emulation
+         case experiments
+         case volatilityBaseline
++        case glucoseBasedApplicationFactorMax
+     }
+ }
+ 
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
+index 690837a..dc1d225 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/Experiments/AlgorithmExperiments.swift
+@@ -79,11 +79,13 @@ enum GlucoseBasedApplicationFactor {
+     static let lowerTargetDelta = 10.0   // mg/dL above the lower correction target where the ramp starts
+     static let rampTop = 200.0           // mg/dL where the factor reaches maxFactor
+ 
+-    /// `glucose` and `lowerTarget` in mg/dL.
+-    static func factor(glucose: Double, lowerTarget: Double) -> Double {
++    /// `glucose` and `lowerTarget` in mg/dL. `top` (Fenix fenix-12) replaces `maxFactor` as the ramp's top; it is kept
++    /// within minFactor...maxFactor, so it can only ever give less than stock.
++    static func factor(glucose: Double, lowerTarget: Double, top: Double? = nil) -> Double {
++        let top = min(max(top ?? maxFactor, minFactor), maxFactor)
+         let rampStart = lowerTarget + lowerTargetDelta
+-        let slope = (maxFactor - minFactor) / (rampTop - rampStart)
+-        return min(minFactor + max(glucose - rampStart, 0) * slope, maxFactor)
++        let slope = (top - minFactor) / (rampTop - rampStart)
++        return min(minFactor + max(glucose - rampStart, 0) * slope, top)
+     }
+ }
+ 
+diff --git a/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift b/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
+index f357789..870d940 100644
+--- a/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
++++ b/LoopAlgorithm/Sources/LoopAlgorithm/LoopAlgorithm.swift
+@@ -735,7 +735,8 @@ public struct Algorithm {
+         {
+             return GlucoseBasedApplicationFactor.factor(
+                 glucose: currentGlucose.quantity.doubleValue(for: .milligramsPerDeciliter),
+-                lowerTarget: correctionRange.lowerBound.doubleValue(for: .milligramsPerDeciliter))
++                lowerTarget: correctionRange.lowerBound.doubleValue(for: .milligramsPerDeciliter),
++                top: input.glucoseBasedApplicationFactorMax)
+         }
+         return input.automaticBolusApplicationFactor ?? defaultBolusPartialApplicationFactor
+     }
+diff --git a/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift b/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
+index 3631e06..de5561f 100644
+--- a/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
++++ b/LoopAlgorithm/Tests/LoopAlgorithmTests/AlgorithmExperimentsTests.swift
+@@ -413,6 +413,45 @@ final class AlgorithmExperimentsTests: XCTestCase {
+         XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 150, lowerTarget: 90), 0.5, accuracy: 1e-12)
+     }
+ 
++    // Fenix fenix-12: the ramp's top is settable, never above stock 0.8, never below the 0.2 floor
++    func testGlucoseBasedApplicationFactorTop() {
++        // top 0.5, lower target 100: 0.2 at 110, 0.35 at 155, 0.5 at 200 and above
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 110, lowerTarget: 100, top: 0.5), 0.2, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 155, lowerTarget: 100, top: 0.5), 0.35, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 200, lowerTarget: 100, top: 0.5), 0.5, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 330, lowerTarget: 100, top: 0.5), 0.5, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 330, lowerTarget: 100, top: 0.6), 0.6, accuracy: 1e-12)
++        // nil = stock; above stock is clamped to 0.8; below the floor is clamped to a flat 0.2
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 155, lowerTarget: 100, top: nil), 0.5, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 330, lowerTarget: 100, top: 0.95), 0.8, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 330, lowerTarget: 100, top: 0.1), 0.2, accuracy: 1e-12)
++        XCTAssertEqual(GlucoseBasedApplicationFactor.factor(glucose: 155, lowerTarget: 100, top: 0.1), 0.2, accuracy: 1e-12)
++    }
++
++    func testGlucoseBasedApplicationFactorTopReachesTheDose() {
++        let now = ISO8601DateFormatter().date(from: "2024-01-03T12:00:00+0000")!
++        var input = AlgorithmInputFixture.mock(for: now)
++        input.glucoseHistory = glucoseSeries(Array(repeating: 260, count: 12), endingAt: now.addingTimeInterval(.minutes(-1)))
++        input.recommendationType = .automaticBolus
++        input.experiments = [.glucoseBasedApplicationFactor]
++        // at 260 the stock factor is 0.8; with top 0.5 it equals a constant 0.5 without the experiment
++        var constant = input
++        constant.experiments = []
++        constant.automaticBolusApplicationFactor = 0.5
++        var topped = input
++        topped.glucoseBasedApplicationFactorMax = 0.5
++        assertSameOutput(Algorithm.run(input: topped), Algorithm.run(input: constant))
++        // nil top = stock: same as a constant 0.8
++        constant.automaticBolusApplicationFactor = 0.8
++        assertSameOutput(Algorithm.run(input: input), Algorithm.run(input: constant))
++        // the top changes nothing while the experiment is off
++        var off = input
++        off.experiments = []
++        var offTopped = off
++        offTopped.glucoseBasedApplicationFactorMax = 0.5
++        assertSameOutput(Algorithm.run(input: off), Algorithm.run(input: offTopped))
++    }
++
+     func testGlucoseBasedApplicationFactorReplacesTheConstantForAutomaticBolusOnly() {
+         let now = ISO8601DateFormatter().date(from: "2024-01-03T12:00:00+0000")!
+         var input = AlgorithmInputFixture.mock(for: now)
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index ea996cc..12d7ad5 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -329,6 +329,11 @@ final class LoopDataManager: ObservableObject {
+         UserDefaults.standard.fenixAutomaticBolusPercent.map { Double($0) / 100.0 }
+     }
+ 
++    /// Fenix fenix-12: "GBPA Top %" (Algorithm Experiments). nil when off or out of range = stock 80 %.
++    var glucoseBasedApplicationFactorMax: Double? {
++        UserDefaults.standard.fenixGBPATopPercent.map { Double($0) / 100.0 }
++    }
++
+     var enabledAlgorithmExperiments: Set<ExperimentOption> {
+         var experiments: Set<ExperimentOption> = []
+         if UserDefaults.standard.integralRetrospectiveCorrectionEnabled {
+@@ -644,6 +649,14 @@ extension LoopDataManager {
+                 "gbpaOverrides": .bool(enabledAlgorithmExperiments.contains(.glucoseBasedApplicationFactor)),
+             ])))
+         }
++        // Fenix fenix-12: record the GBPA top when the glucose-based factor is in effect
++        if dosingStrategy == .automaticBolus, enabledAlgorithmExperiments.contains(.glucoseBasedApplicationFactor),
++           let top = UserDefaults.standard.fenixGBPATopPercent {
++            records.append(AlgorithmExperiment(identifier: "fenixGBPATopPercent", parameters: .object([
++                "version": .number(1),
++                "topPercent": .number(Double(top)),
++            ])))
++        }
+         return records
+     }
+ 
+diff --git a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+index 9d6439d..9af57f3 100644
+--- a/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
++++ b/Loop/Loop/Views/SettingsView+algorithmExperimentsSection.swift
+@@ -45,6 +45,7 @@ public struct ExperimentsSettingsView: View {
+     @AppStorage(UserDefaults.Key.SlowRetrospectiveCorrectionEnabled.rawValue) private var isSlowRetrospectiveCorrectionEnabled = false
+     @AppStorage(UserDefaults.Key.ReboundBudgetEnabled.rawValue) private var isReboundBudgetEnabled = false
+     @AppStorage(UserDefaults.Key.FenixAutomaticBolusPercent.rawValue) private var fenixAutomaticBolusPercent = 0
++    @AppStorage(UserDefaults.Key.FenixGBPATopPercent.rawValue) private var fenixGBPATopPercent = 0
+     var automaticDosingStrategy: AutomaticDosingStrategy
+ 
+     public var body: some View {
+@@ -91,6 +92,18 @@ public struct ExperimentsSettingsView: View {
+                         name: NSLocalizedString("Rebound Budget (Fenix)", comment: "Title of the Fenix rebound budget experiment"),
+                         enabled: isReboundBudgetEnabled)
+                 }
++                // Fenix fenix-12: top of Glucose Based Partial Application (default off = stock 80 %)
++                NavigationLink(destination: GBPATopPercentSelectionView(percent: $fenixGBPATopPercent,
++                                                                        isGlucoseBasedOn: isGlucoseBasedApplicationFactorEnabled,
++                                                                        automaticDosingStrategy: automaticDosingStrategy))
++                {
++                    ExperimentRow(
++                        name: UserDefaults.validFenixGBPATopPercent(fenixGBPATopPercent).map {
++                            String(format: NSLocalizedString("GBPA Top %% (Fenix): %d%%", comment: "Title of the Fenix GBPA top setting with its value"), $0)
++                        } ?? NSLocalizedString("GBPA Top % (Fenix)", comment: "Title of the Fenix GBPA top setting"),
++                        enabled: UserDefaults.validFenixGBPATopPercent(fenixGBPATopPercent) != nil && isGlucoseBasedApplicationFactorEnabled
++                            && automaticDosingStrategy == .automaticBolus)
++                }
+                 // Fenix fenix-10: automatic bolus % (default off)
+                 NavigationLink(destination: AutomaticBolusPercentSelectionView(percent: $fenixAutomaticBolusPercent,
+                                                                                 isGlucoseBasedOn: isGlucoseBasedApplicationFactorEnabled,
+@@ -123,6 +136,7 @@ extension UserDefaults {
+         case SlowRetrospectiveCorrectionEnabled = "com.loopkit.algorithmExperiments.slowRetrospectiveCorrectionEnabled"
+         case ReboundBudgetEnabled = "com.fenix.algorithmExperiments.reboundBudgetEnabled"
+         case FenixAutomaticBolusPercent = "com.fenix.algorithmExperiments.automaticBolusPercent"
++        case FenixGBPATopPercent = "com.fenix.algorithmExperiments.gbpaTopPercent"
+     }
+ 
+     var glucoseBasedApplicationFactorEnabled: Bool {
+@@ -175,6 +189,19 @@ extension UserDefaults {
+         set { set(newValue ?? 0, forKey: Key.FenixAutomaticBolusPercent.rawValue) }
+     }
+ 
++    /// Fenix fenix-12: 20-80 (%) is valid; anything else (0 = off, missing, corrupt) = nil = stock 80 %.
++    static let fenixGBPATopPercentRange = 20...80
++
++    static func validFenixGBPATopPercent(_ value: Int) -> Int? {
++        fenixGBPATopPercentRange.contains(value) ? value : nil
++    }
++
++    var fenixGBPATopPercent: Int? {
++        // Int only, like the screen's @AppStorage Int, so the screen and dosing can't disagree
++        get { (object(forKey: Key.FenixGBPATopPercent.rawValue) as? Int).flatMap(UserDefaults.validFenixGBPATopPercent) }
++        set { set(newValue ?? 0, forKey: Key.FenixGBPATopPercent.rawValue) }
++    }
++
+     var reboundBudgetEnabled: Bool {
+         get {
+             bool(forKey: Key.ReboundBudgetEnabled.rawValue) as Bool
+@@ -212,6 +239,49 @@ public struct ReboundBudgetSelectionView: View {
+     }
+ }
+ 
++/// Fenix fenix-12: on/off plus the top of the Glucose Based Partial Application ramp (20-80, step 5). Off = stock 80 %.
++public struct GBPATopPercentSelectionView: View {
++    @Binding var percent: Int
++    var isGlucoseBasedOn: Bool
++    var automaticDosingStrategy: AutomaticDosingStrategy
++
++    private var isOn: Binding<Bool> {
++        Binding(get: { UserDefaults.validFenixGBPATopPercent(percent) != nil },
++                set: { percent = $0 ? 60 : 0 })
++    }
++
++    public var body: some View {
++        ScrollView {
++            VStack(spacing: 10) {
++                Text(NSLocalizedString("GBPA Top % (Fenix)", comment: "Title for the Fenix GBPA top description"))
++                    .font(.headline)
++                    .padding(.bottom, 20)
++                Divider()
++                Text(NSLocalizedString("Glucose Based Partial Application gives 20% of each correction near your target and more as glucose rises, up to 80% at 200 mg/dL and above. This sets that top instead of 80%. The ramp still starts at 20% near target and reaches the top at 200 mg/dL, so a lower top backs off stacking at high glucose without turning the feature off.\n\nOff = stock 80%. 20% to 80%: never more than stock. Your maximum bolus, maximum basal, suspend threshold and insulin limit are not changed.", comment: "Description of the Fenix GBPA top setting."))
++                    .foregroundColor(.secondary)
++                if !isGlucoseBasedOn {
++                    Text(NSLocalizedString("Glucose Based Partial Application is off, so this has no effect. Turn it on to use this top.", comment: "Note when glucose based partial application is off for the Fenix GBPA top."))
++                        .foregroundColor(.orange)
++                }
++                if automaticDosingStrategy != .automaticBolus {
++                    Text(NSLocalizedString("Only used with the Automatic Bolus dosing strategy.", comment: "Note when the dosing strategy is not automatic bolus."))
++                        .foregroundColor(.orange)
++                }
++                Divider()
++                Toggle(NSLocalizedString("Use my own top", comment: "Toggle for the Fenix GBPA top"), isOn: isOn)
++                    .padding(.top, 20)
++                if isOn.wrappedValue {
++                    Stepper(value: $percent, in: UserDefaults.fenixGBPATopPercentRange, step: 5) {
++                        Text(String(format: NSLocalizedString("Top: %d%% at 200 mg/dL and above", comment: "Fenix GBPA top value"), percent))
++                    }
++                }
++            }
++            .padding()
++        }
++        .navigationBarTitleDisplayMode(.inline)
++    }
++}
++
+ /// Fenix fenix-10: on/off plus the percent (10-80, step 5). Off = Loop's stock 40 %.
+ public struct AutomaticBolusPercentSelectionView: View {
+     @Binding var percent: Int
+diff --git a/Loop/LoopCore/Managers/LoopCycle.swift b/Loop/LoopCore/Managers/LoopCycle.swift
+index 4c6c51c..77da97d 100644
+--- a/Loop/LoopCore/Managers/LoopCycle.swift
++++ b/Loop/LoopCore/Managers/LoopCycle.swift
+@@ -122,6 +122,9 @@ public protocol LoopCycleHost: AnyObject {
+     /// Fenix fenix-10: the automatic-bolus share (0.10-0.80) from the "Automatic Bolus %" setting; nil = Loop's stock
+     /// 40 %. Glucose Based Partial Application, when enabled, still takes precedence inside LoopAlgorithm.
+     var automaticBolusApplicationFactor: Double? { get }
++    /// Fenix fenix-12: the top of Glucose Based Partial Application's ramp from the "GBPA Top %" setting (0.20-0.80);
++    /// nil = stock 0.8. Only used by LoopAlgorithm while that experiment is on.
++    var glucoseBasedApplicationFactorMax: Double? { get }
+     /// Guard + runway's volatility baseline; asked only while that experiment is enabled.
+     func currentVolatilityBaseline(at date: Date) async -> Double?
+     func algorithmExperiments(for dosingStrategy: AutomaticDosingStrategy, output: AlgorithmOutput<StoredCarbEntry>?) -> [AlgorithmExperiment]
+@@ -143,6 +146,8 @@ public protocol LoopCycleHost: AnyObject {
+ public extension LoopCycleHost {
+     /// Fenix fenix-10 default: stock behaviour for any host that doesn't provide the setting.
+     var automaticBolusApplicationFactor: Double? { nil }
++    /// Fenix fenix-12 default: stock top.
++    var glucoseBasedApplicationFactorMax: Double? { nil }
+ }
+ 
+ public final class LoopCycle {
+@@ -247,6 +252,8 @@ public final class LoopCycle {
+             input.recommendationType = dosingStrategy.recommendationType
+             // Fenix fenix-10: Jeff's automatic-bolus % (nil = stock 40 %)
+             input.automaticBolusApplicationFactor = host.automaticBolusApplicationFactor
++            // Fenix fenix-12: Jeff's top for the glucose-based ramp (nil = stock 80 %)
++            input.glucoseBasedApplicationFactorMax = host.glucoseBasedApplicationFactorMax
+             outcome.dosingDecision.algorithmExperiments = host.algorithmExperiments(for: dosingStrategy, output: nil)
+             outcome.input = input
+ 
+diff --git a/Loop/LoopCore/Models/StoredDataAlgorithmInput.swift b/Loop/LoopCore/Models/StoredDataAlgorithmInput.swift
+index bce19a0..d96f100 100644
+--- a/Loop/LoopCore/Models/StoredDataAlgorithmInput.swift
++++ b/Loop/LoopCore/Models/StoredDataAlgorithmInput.swift
+@@ -60,4 +60,7 @@ public struct StoredDataAlgorithmInput: AlgorithmInput {
+     public var experiments: Set<ExperimentOption> = []
+ 
+     public var volatilityBaseline: Double? = nil
++
++    /// Fenix fenix-12: top of the Glucose Based Partial Application ramp (nil = stock 0.8)
++    public var glucoseBasedApplicationFactorMax: Double? = nil
+ }
